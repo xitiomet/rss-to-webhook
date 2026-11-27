@@ -9,6 +9,11 @@ p { line-height: 1.5; }
 .eyebrow { font-size: .75rem; font-weight: 750; color: #267562; letter-spacing: 2px; margin: 0 0 8px; }
 .badge { background: #e0eee8; color: #246650; border-radius: 20px; padding: 8px 14px; font-size: .8rem; white-space: nowrap; }
 .intro { color: #667085; margin: 16px 0 32px; }
+.tabs { display: flex; gap: 4px; padding: 5px; overflow-x: auto; background: #e9eef4; border: 1px solid #dce3eb; border-radius: 12px; }
+.tabs button { flex: 1 0 auto; color: #475467; background: transparent; border: 0; }
+.tabs button:hover { background: #dce7e3; }
+.tabs button[aria-selected="true"] { color: #246650; background: white; box-shadow: 0 2px 6px #1d293914; }
+.tabs button:focus-visible { outline-offset: -3px; }
 section { background: white; border: 1px solid #dce3eb; border-radius: 14px; padding: 24px; margin: 22px 0; box-shadow: 0 3px 10px #1d293905; }
 .section-heading { margin-bottom: 18px; }
 .section-heading p, .actions p { margin: 0; color: #667085; font-size: .85rem; }

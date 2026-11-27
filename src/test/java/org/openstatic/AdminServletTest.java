@@ -8,15 +8,34 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 class AdminServletTest
 {
     @TempDir Path directory;
+
+    @Test
+    void jettyLoggingSuppressesInfoButKeepsWarningsAndErrors()
+    {
+        for (String name : new String[] { "org.eclipse.jetty.server.Server", "org.eclipse.jetty.client.HttpClient" })
+        {
+            Logger logger = LoggerFactory.getLogger(name);
+            assertFalse(logger.isInfoEnabled(), name);
+            assertTrue(logger.isWarnEnabled(), name);
+            assertTrue(logger.isErrorEnabled(), name);
+        }
+        assertTrue(LoggerFactory.getLogger("org.openstatic").isInfoEnabled());
+    }
 
     @Test
     void protectedAdminServesUiAndPersistsValidatedConfiguration() throws Exception
@@ -33,10 +52,20 @@ class AdminServletTest
                 for (String path : new String[] { "/style.css", "/login.js" })
                     assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + path)).build(),
                         HttpResponse.BodyHandlers.ofString()).statusCode(), "Sign-in page assets must be public");
+                HttpResponse<byte[]> favicon = client.send(HttpRequest.newBuilder(URI.create(base + "/favicon.ico")).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(200, favicon.statusCode(), "The favicon must be available before sign-in");
+                assertEquals("image/x-icon", favicon.headers().firstValue("Content-Type").orElseThrow());
+                try (var icon = AdminServlet.class.getResourceAsStream("/rss-to-webhook.ico"))
+                {
+                    assertNotNull(icon);
+                    assertArrayEquals(icon.readAllBytes(), favicon.body());
+                }
                 HttpResponse<String> loginPage = client.send(HttpRequest.newBuilder(URI.create(base + "/")).build(),
                     HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, loginPage.statusCode());
                 assertTrue(loginPage.body().contains("src=\"login.js\"") && !loginPage.body().contains("app.js"));
+                assertTrue(loginPage.body().contains("href=\"favicon.ico\""));
                 assertTrue(loginPage.headers().firstValue("WWW-Authenticate").isEmpty());
                 for (String path : new String[] { "/app.js", "/api/config", "/api/status", "/api/entries", "/api/deliveries", "/api/test-send" })
                 {
@@ -61,8 +90,10 @@ class AdminServletTest
                 assertEquals(200, page.statusCode());
                 assertTrue(page.body().contains("RSS to Webhook"));
                 assertTrue(page.body().contains("href=\"style.css\"") && page.body().contains("src=\"app.js\""));
+                assertTrue(page.body().contains("href=\"favicon.ico\""));
                 assertFalse(page.body().matches("(?s).*(href|src)=\"/.*"), "UI must work below a proxy path prefix");
                 assertTrue(page.headers().firstValue("Content-Security-Policy").orElseThrow().contains("frame-ancestors 'none'"));
+                assertTabMarkup(page.body());
                 assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + "/app.js"))
                     .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
                 String valid = """
@@ -165,6 +196,36 @@ class AdminServletTest
                 }
             }
         }
+    }
+
+    private static void assertTabMarkup(String html)
+    {
+        assertEquals(1, Pattern.compile("role=\"tablist\"").matcher(html).results().count());
+        assertEquals(5, Pattern.compile("role=\"tabpanel\"").matcher(html).results().count());
+        Matcher tabs = Pattern.compile("<button\\b(?=[^>]*\\brole=\"tab\")(?=[^>]*\\bid=\"([^\"]+)\")"
+            + "(?=[^>]*\\baria-controls=\"([^\"]+)\")(?=[^>]*\\baria-selected=\"(true|false)\")[^>]*>").matcher(html);
+        Set<String> tabIds = new HashSet<>();
+        Set<String> panelIds = new HashSet<>();
+        int selectedCount = 0;
+        while (tabs.find())
+        {
+            String tabId = tabs.group(1);
+            String panelId = tabs.group(2);
+            boolean selected = Boolean.parseBoolean(tabs.group(3));
+            assertTrue(tabIds.add(tabId), "Duplicate tab ID: " + tabId);
+            assertTrue(panelIds.add(panelId), "Duplicate tab panel: " + panelId);
+            Matcher panel = Pattern.compile("<section\\b(?=[^>]*\\bid=\"" + Pattern.quote(panelId) + "\")[^>]*>")
+                .matcher(html);
+            assertTrue(panel.find(), "Missing panel: " + panelId);
+            String panelTag = panel.group();
+            assertTrue(panelTag.contains("role=\"tabpanel\"") && panelTag.contains("aria-labelledby=\"" + tabId + "\""));
+            assertEquals(!selected, Pattern.compile("\\bhidden\\b").matcher(panelTag).find(), panelId);
+            assertTrue(tabs.group().contains(selected ? "tabindex=\"0\"" : "tabindex=\"-1\""), tabId);
+            if (selected)
+                selectedCount++;
+        }
+        assertEquals(5, tabIds.size());
+        assertEquals(1, selectedCount);
     }
 
     private static HttpResponse<String> login(HttpClient client, String base, String password) throws Exception

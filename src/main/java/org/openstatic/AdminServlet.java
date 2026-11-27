@@ -55,6 +55,11 @@ final class AdminServlet extends HttpServlet
         if (path == null)
             path = "/";
         String method = request.getMethod();
+        if ("GET".equals(method) && "/favicon.ico".equals(path))
+        {
+            resource(response, "/rss-to-webhook.ico", "image/x-icon");
+            return;
+        }
         if ("GET".equals(method) && "/style.css".equals(path))
         {
             resource(response, "/admin/style.css", "text/css");
@@ -374,7 +379,7 @@ final class AdminServlet extends HttpServlet
                 error(response, 500, "Admin resource is missing");
                 return;
             }
-            response.setContentType(type + ";charset=utf-8");
+            response.setContentType(type.startsWith("text/") ? type + ";charset=utf-8" : type);
             stream.transferTo(response.getOutputStream());
         }
     }

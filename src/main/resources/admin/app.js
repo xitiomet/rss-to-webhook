@@ -3,13 +3,41 @@
 const feeds = document.getElementById('feeds');
 const webhooks = document.getElementById('webhooks');
 const message = document.getElementById('message');
+const configuration = document.getElementById('configuration');
 const saveButton = document.getElementById('save');
+const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
 let loaded = false;
 let entryOffset = 0;
 const entryLimit = 20;
 let entryRequest = 0;
 const entryFeed = document.getElementById('entry-feed');
 const testEndpoint = document.getElementById('test-endpoint');
+
+function selectTab(selectedTab) {
+    for (const tab of tabs) {
+        const selected = tab === selectedTab;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
+    }
+    const panel = document.getElementById(selectedTab.getAttribute('aria-controls'));
+    configuration.hidden = !configuration.contains(panel);
+}
+
+tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => selectTab(tab));
+    tab.addEventListener('keydown', event => {
+        let next;
+        if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        else return;
+        event.preventDefault();
+        selectTab(tabs[next]);
+        tabs[next].focus();
+    });
+});
 
 function notify(text, error = false) {
     message.textContent = text;
@@ -297,9 +325,17 @@ document.getElementById('next-entries').addEventListener('click', () => {
 document.getElementById('add-feed').addEventListener('click', () => addRow(feeds, {}, true));
 document.getElementById('add-webhook').addEventListener('click', () => addRow(webhooks, {}, false));
 document.getElementById('refresh').addEventListener('click', refreshStatus);
-document.getElementById('configuration').addEventListener('submit', async event => {
+configuration.addEventListener('submit', async event => {
     event.preventDefault();
     if (!loaded) return;
+    const invalid = configuration.querySelector(':invalid');
+    if (invalid) {
+        const panel = invalid.closest('[role="tabpanel"]');
+        selectTab(document.getElementById(panel.getAttribute('aria-labelledby')));
+        invalid.focus();
+        invalid.reportValidity();
+        return;
+    }
     saveButton.disabled = true;
     try {
         const config = await api('api/config', {

@@ -11,14 +11,15 @@ webhook endpoints. An embedded Jetty server provides the configuration interface
 ```
 
 Open **http://127.0.0.1:28215/** and enter the supplied password on the sign-in
-page. Add feed URLs and webhook URLs, set polling intervals, then select
-**Save configuration**. All enabled webhooks receive entries from all enabled feeds.
-The status panel shows fetch errors, known entry counts, and pending delivery failures.
-The **Imported entries** panel lists saved entries (including the initial baseline),
+page. Use the tabs to add feed URLs and webhook URLs and set polling intervals.
+Edits remain in place when switching tabs; **Save configuration** saves both lists.
+All enabled webhooks receive entries from all enabled feeds. The **Delivery status**
+tab shows fetch errors, known entry counts, and pending delivery failures.
+The **Imported entries** tab lists saved entries (including the initial baseline),
 with feed filtering, pagination, and expandable JSON payloads. Select a configured
 **Test endpoint** and use an entry's **Test send** button to send it immediately.
 Disabled endpoints can be tested before enabling automatic delivery.
-The **Webhook log** panel lists every triggered webhook (automatic deliveries,
+The **Webhook logs** tab lists every triggered webhook (automatic deliveries,
 retries, and test sends), newest first, with the HTTP status or error, attempt
 number, duration, and delivery ID. Filter by endpoint or show only failures.
 
@@ -34,6 +35,10 @@ Without `--config-file`, the configuration is `.rss-to-webhook.json` in the dire
 the program was launched from. If that directory is not writable, it falls back to
 `.rss-to-webhook.json` in the user's home directory. The startup output prints the
 file in use.
+
+Jetty informational messages are hidden by default; warnings and errors remain
+visible. When running the JAR, restore Jetty's informational logs for troubleshooting
+with `java -Dorg.slf4j.simpleLogger.log.org.eclipse.jetty=info -jar target/rss-to-webhook-1.0.jar`.
 
 Without a password, the interface is accessible only on localhost by default.
 For remote access, use e.g. `--bind-address 0.0.0.0 --password ...`, and place Jetty
