@@ -1,0 +1,16 @@
+{
+    "projectName": "RSS to Webhook",
+    "domain": "openstatic.org",
+    "projectShortName": "rss-to-webhook",
+    "mainClassName": "RSStoWebhookMain",
+    "projectDescription": "A Simple way to have RSS feeds create webhooks",
+    "appType": "cli",
+    "licType": "ACSL",
+    "depJava": "on",
+    "mainLanguage": "java",
+    "depJetty": "on",
+    "nativeImage": "on",
+    "debianPackageNative": "on",
+    "nsisPackageNative": "on",
+    "generate": "Build my Maven Project STUB"
+}

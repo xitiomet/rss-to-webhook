@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Name=RSS to Webhook
+Comment=A Simple way to have RSS feeds create webhooks
+Exec=/usr/bin/rss-to-webhook
+Icon=/usr/share/icons/rss-to-webhook/icon-64.png
+Terminal=true
+Type=Application
+Categories=Utility;Application;

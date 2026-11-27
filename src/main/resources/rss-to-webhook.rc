@@ -1,0 +1,6 @@
+// Windows resource script - embedded into rss-to-webhook.exe by GraalVM native-image.
+// Compiled to rss-to-webhook.res by rc.exe during the windows-build Maven profile.
+
+#define IDI_APP_ICON 1
+
+IDI_APP_ICON ICON "rss-to-webhook.ico"
