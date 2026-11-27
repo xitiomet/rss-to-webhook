@@ -2,3 +2,6 @@
 *.class
 target/
 dependency-reduced-pom.xml
+config.json
+*.state.json
+.vscode/

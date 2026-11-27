@@ -1,6 +1,42 @@
 {
-    "reflection": [],
+    "reflection": [
+        {"type": "com.fasterxml.jackson.databind.ext.Java7SupportImpl", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.feed.synd.impl.ConverterForAtom03", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.feed.synd.impl.ConverterForAtom10", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.feed.synd.impl.ConverterForRSS090", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.feed.synd.impl.ConverterForRSS091Netscape", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.feed.synd.impl.ConverterForRSS091Userland", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.feed.synd.impl.ConverterForRSS092", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.feed.synd.impl.ConverterForRSS093", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.feed.synd.impl.ConverterForRSS094", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.feed.synd.impl.ConverterForRSS10", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.feed.synd.impl.ConverterForRSS20", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.Atom03Parser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.Atom10Parser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.DCModuleParser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.RSS090Parser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.RSS091NetscapeParser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.RSS091UserlandParser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.RSS092Parser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.RSS093Parser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.RSS094Parser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.RSS10Parser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.RSS20Parser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.RSS20wNSParser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.rometools.rome.io.impl.SyModuleParser", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "com.sun.org.apache.xerces.internal.jaxp.SAXParserFactoryImpl", "methods": [{"name": "<init>", "parameterTypes": []}]},
+        {"type": "org.eclipse.jetty.util.TypeUtil", "allDeclaredMethods": true},
+        {"type": "org.eclipse.jetty.util.Utf8StringBuilder", "allDeclaredMethods": true}
+    ],
     "jni": [],
     "serialization": [],
-    "resources": []
+    "resources": [
+        {"glob": "admin/**"},
+        {"glob": "com/rometools/rome/rome.properties"},
+        {"glob": "org/eclipse/jetty/http/*.properties"},
+        {"glob": "org/eclipse/jetty/version/build.properties"},
+        {"bundle": "jakarta.servlet.LocalStrings"},
+        {"bundle": "jakarta.servlet.http.LocalStrings"},
+        {"bundle": "com.sun.org.apache.xerces.internal.impl.msg.XMLMessages"}
+    ]
 }

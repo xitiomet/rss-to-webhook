@@ -1,0 +1,170 @@
+package org.openstatic;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
+
+import org.eclipse.jetty.server.Server;
+import org.eclipse.jetty.server.ServerConnector;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class AdminServletTest
+{
+    @TempDir Path directory;
+
+    @Test
+    void protectedAdminServesUiAndPersistsValidatedConfiguration() throws Exception
+    {
+        Path file = directory.resolve("nested/settings.json");
+        ConfigStore config = new ConfigStore(file);
+        try (FeedPoller poller = new FeedPoller(config); HttpClient client = HttpClient.newHttpClient())
+        {
+            Server server = RSStoWebhookMain.createServer("127.0.0.1", 0, config, poller, "test-password");
+            try
+            {
+                server.start();
+                String base = "http://127.0.0.1:" + ((ServerConnector) server.getConnectors()[0]).getLocalPort();
+                String auth = "Basic " + Base64.getEncoder().encodeToString("admin:test-password".getBytes(StandardCharsets.UTF_8));
+                for (String path : new String[] { "/", "/app.js", "/api/config", "/api/status", "/api/entries", "/api/test-send" })
+                {
+                    HttpResponse<String> denied = client.send(HttpRequest.newBuilder(URI.create(base + path)).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                    assertEquals(401, denied.statusCode());
+                    assertTrue(denied.headers().firstValue("WWW-Authenticate").orElseThrow().contains("Basic"));
+                }
+                HttpResponse<String> page = client.send(HttpRequest.newBuilder(URI.create(base + "/"))
+                    .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, page.statusCode());
+                assertTrue(page.body().contains("RSS to Webhook"));
+                assertTrue(page.headers().firstValue("Content-Security-Policy").orElseThrow().contains("frame-ancestors 'none'"));
+                assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + "/app.js"))
+                    .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+                String valid = """
+                    {"feeds":[{"url":"https://example.org/rss","intervalSeconds":120}],
+                     "webhooks":[{"url":"https://example.org/hook"}]}
+                    """;
+                HttpResponse<String> saved = put(client, base, auth, valid, base, "application/json");
+                assertEquals(200, saved.statusCode());
+                assertEquals(120, new ConfigStore(file).get().feeds().getFirst().intervalSeconds());
+                assertFalse(Files.readString(file).contains("test-password"));
+                assertEquals(403, put(client, base, auth, valid, "http://other.example", "application/json").statusCode());
+                assertEquals(415, put(client, base, auth, valid, base, "text/plain").statusCode());
+                assertEquals(400, put(client, base, auth, valid.replace("120", "59"), base, "application/json").statusCode());
+                assertEquals(400, put(client, base, auth, "{", base, "application/json").statusCode());
+                assertEquals(400, put(client, base, auth, valid + " {}", base, "application/json").statusCode());
+                assertEquals(120, config.get().feeds().getFirst().intervalSeconds(), "Rejected updates must preserve configuration");
+                HttpResponse<String> status = client.send(HttpRequest.newBuilder(URI.create(base + "/api/status"))
+                    .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, status.statusCode());
+                assertEquals(0, JsonFiles.JSON.readTree(status.body()).get("pendingCount").asInt());
+            }
+            finally
+            {
+                server.stop();
+            }
+        }
+    }
+
+    @Test
+    void entryBrowserAndTestSendApiAreProtectedAndReportActualDeliveryResult() throws Exception
+    {
+        try (FeedPollerTest.Fixtures fixtures = new FeedPollerTest.Fixtures();
+             HttpClient client = HttpClient.newHttpClient())
+        {
+            ConfigStore config = new ConfigStore(directory.resolve("entries.json"));
+            config.save(new AppConfig(java.util.List.of(new AppConfig.Feed(fixtures.url("/feed"), 60, true)),
+                java.util.List.of(new AppConfig.Webhook(fixtures.url("/good"), false),
+                    new AppConfig.Webhook(fixtures.url("/flaky"), false))));
+            try (FeedPoller poller = new FeedPoller(config, new FeedPollerTest.TestClock()))
+            {
+                poller.tick();
+                Server server = RSStoWebhookMain.createServer("127.0.0.1", 0, config, poller, "pw");
+                try
+                {
+                    server.start();
+                    String base = "http://127.0.0.1:" + ((ServerConnector) server.getConnectors()[0]).getLocalPort();
+                    String auth = "Basic " + Base64.getEncoder().encodeToString("admin:pw".getBytes(StandardCharsets.UTF_8));
+                    HttpResponse<String> page = client.send(HttpRequest.newBuilder(URI.create(base + "/api/entries?limit=1"))
+                        .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString());
+                    assertEquals(200, page.statusCode());
+                    var entries = JsonFiles.JSON.readTree(page.body());
+                    assertEquals(1, entries.get("total").asInt());
+                    String id = entries.get("entries").get(0).get("id").asText();
+                    String body = JsonFiles.JSON.createObjectNode().put("entryId", id)
+                        .put("webhookUrl", fixtures.url("/good")).toString();
+                    assertEquals(401, client.send(HttpRequest.newBuilder(URI.create(base + "/api/test-send"))
+                        .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                        HttpResponse.BodyHandlers.ofString()).statusCode());
+                    HttpResponse<String> delivered = post(client, base, auth, body, base);
+                    assertEquals(200, delivered.statusCode());
+                    assertEquals(204, JsonFiles.JSON.readTree(delivered.body()).get("statusCode").asInt());
+                    assertEquals(1, fixtures.good.size());
+                    assertEquals(403, post(client, base, auth, body, "http://other.example").statusCode());
+                    assertEquals(400, post(client, base, auth, "{}", base).statusCode());
+                    assertEquals(400, post(client, base, auth, body.replace(id, "missing"), base).statusCode());
+                    HttpResponse<String> failed = post(client, base, auth, body.replace("/good", "/flaky"), base);
+                    assertEquals(502, failed.statusCode());
+                    assertTrue(JsonFiles.JSON.readTree(failed.body()).get("error").asText().contains("503"));
+                    assertEquals(0, poller.status().get("pendingCount").asInt());
+                    for (String query : new String[] { "offset=-1", "limit=101", "offset=abc" })
+                        assertEquals(400, client.send(HttpRequest.newBuilder(URI.create(base + "/api/entries?" + query))
+                            .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+                }
+                finally
+                {
+                    server.stop();
+                }
+            }
+        }
+    }
+
+    private static HttpResponse<String> post(HttpClient client, String base, String auth, String body, String origin) throws Exception
+    {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/test-send"))
+            .header("Authorization", auth).header("Origin", origin).header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpResponse<String> put(HttpClient client, String base, String auth, String body,
+        String origin, String contentType) throws Exception
+    {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/config"))
+            .header("Authorization", auth).header("Origin", origin).header("Content-Type", contentType)
+            .PUT(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void cliAliasesAndConfigurationValidation() throws Exception
+    {
+        var arguments = RSStoWebhookMain.parseArguments(new String[] { "-p", "9090", "-f", "custom.json", "--password", "pw" });
+        assertEquals(9090, arguments.port());
+        assertEquals(Path.of("custom.json"), arguments.configFile());
+        assertEquals("pw", arguments.password());
+        assertEquals("127.0.0.1", arguments.bindAddress());
+        var longArguments = RSStoWebhookMain.parseArguments(new String[] { "--port", "9091", "--config-file", "other.json" });
+        assertEquals(9091, longArguments.port());
+        assertEquals(Path.of("other.json"), longArguments.configFile());
+        assertTrue(RSStoWebhookMain.parseArguments(new String[] { "--help" }).help());
+        assertThrows(org.apache.commons.cli.ParseException.class,
+            () -> RSStoWebhookMain.parseArguments(new String[] { "-p", "0" }));
+        assertThrows(org.apache.commons.cli.ParseException.class,
+            () -> RSStoWebhookMain.parseArguments(new String[] { "--port", "abc" }));
+        for (String bad : new String[] {
+            "{\"feeds\":[],\"webhooks\":[{\"url\":\"file:///tmp/file\"}]}",
+            "{\"feeds\":[],\"webhooks\":[{\"url\":\"https://user:pw@example.org\"}]}",
+            "{\"feeds\":[{\"url\":\"https://example.org\",\"intervalSeconds\":60.5}],\"webhooks\":[]}",
+            "{\"feeds\":[],\"webhooks\":[],\"typo\":true}",
+            "{\"feeds\":[],\"webhooks\":[{\"url\":\"https://example.org\"},{\"url\":\"https://example.org\"}]}",
+            "{\"feeds\":[],\"webhooks\":[{\"url\":\"https://example.org\",\"enabled\":\"false\"}]}"
+        })
+            assertThrows(IllegalArgumentException.class, () -> AppConfig.parse(JsonFiles.JSON.readTree(bad)), bad);
+    }
+}

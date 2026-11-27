@@ -1,0 +1,426 @@
+package org.openstatic;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.eclipse.jetty.client.ContentResponse;
+import org.eclipse.jetty.client.HttpClient;
+import org.eclipse.jetty.client.FutureResponseListener;
+import org.eclipse.jetty.client.Request;
+import org.eclipse.jetty.client.StringRequestContent;
+import org.eclipse.jetty.http.HttpHeader;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+final class FeedPoller implements AutoCloseable
+{
+    private final ConfigStore configs;
+    private final Path path;
+    private final Clock clock;
+    private final HttpClient client = new HttpClient();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private ObjectNode state;
+    private volatile ObjectNode status = JsonFiles.JSON.createObjectNode();
+    private volatile List<ObjectNode> history = List.of();
+
+    FeedPoller(ConfigStore configs) throws Exception
+    {
+        this(configs, Clock.systemUTC());
+    }
+
+    FeedPoller(ConfigStore configs, Clock clock) throws Exception
+    {
+        this.configs = configs;
+        this.path = configs.statePath();
+        this.clock = clock;
+        if (Files.exists(path))
+        {
+            JsonNode loaded = JsonFiles.read(path);
+            validateState(loaded);
+            state = (ObjectNode) loaded;
+        }
+        else
+        {
+            state = JsonFiles.JSON.createObjectNode();
+            state.putObject("feeds");
+            state.putArray("pending");
+            JsonFiles.write(path, state);
+        }
+        client.setUserAgentField(new org.eclipse.jetty.http.HttpField(HttpHeader.USER_AGENT, "RSS-to-Webhook/1.0"));
+        client.setConnectTimeout(10000);
+        client.start();
+        publishStatus(null);
+    }
+
+    void start()
+    {
+        scheduler.scheduleWithFixedDelay(this::tick, 0, 1, TimeUnit.SECONDS);
+    }
+
+    synchronized void tick()
+    {
+        try
+        {
+            AppConfig config = configs.get();
+            ObjectNode next = state.deepCopy();
+            reconcile(next, config);
+            long now = clock.millis();
+            ObjectNode feeds = (ObjectNode) next.get("feeds");
+            for (AppConfig.Feed feed : config.feeds())
+            {
+                if (!feed.enabled())
+                    continue;
+                ObjectNode saved = (ObjectNode) feeds.get(feed.url());
+                if (saved == null)
+                {
+                    saved = feeds.putObject(feed.url());
+                    saved.put("initialized", false);
+                    saved.putObject("seen");
+                    saved.putObject("entries");
+                }
+                if (now >= saved.path("nextPollAt").asLong())
+                    poll(feed, saved, (ArrayNode) next.get("pending"), config, now);
+            }
+            if (!next.equals(state))
+            {
+                // Persist discovery before any POST, so a crash cannot silently lose a queued entry.
+                JsonFiles.write(path, next);
+                state = next;
+            }
+            deliver(config, now);
+            publishStatus(null);
+        }
+        catch (Exception e)
+        {
+            if (e instanceof InterruptedException)
+                Thread.currentThread().interrupt();
+            System.err.println("Polling/state error: " + e.getMessage());
+            publishStatus("Polling/state error: " + e.getMessage());
+        }
+    }
+
+    private void poll(AppConfig.Feed feed, ObjectNode saved, ArrayNode pending, AppConfig config, long now)
+    {
+        saved.put("lastCheckedAt", now);
+        saved.put("nextPollAt", now + feed.intervalSeconds() * 1000L);
+        try
+        {
+            Request request = client.newRequest(feed.url()).timeout(30, TimeUnit.SECONDS)
+                .headers(headers -> headers.put(HttpHeader.ACCEPT, "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9"));
+            if (saved.has("entries") && saved.hasNonNull("etag"))
+                request.headers(headers -> headers.put(HttpHeader.IF_NONE_MATCH, saved.get("etag").asText()));
+            if (saved.has("entries") && saved.hasNonNull("lastModified"))
+                request.headers(headers -> headers.put(HttpHeader.IF_MODIFIED_SINCE, saved.get("lastModified").asText()));
+            ContentResponse response = send(request, 5 * 1024 * 1024);
+            if (response.getStatus() == 304 && saved.path("initialized").asBoolean())
+            {
+                saved.put("lastSuccessAt", now);
+                saved.remove("error");
+                return;
+            }
+            if (response.getStatus() != 200)
+            {
+                if (response.getStatus() == 429 || response.getStatus() == 503)
+                    saved.put("nextPollAt", Math.max(saved.get("nextPollAt").asLong(), retryAfter(response, now)));
+                throw new IOException("Feed returned HTTP " + response.getStatus());
+            }
+            List<FeedReader.Entry> entries = FeedReader.parse(feed.url(), response.getContent());
+            ObjectNode seen = (ObjectNode) saved.get("seen");
+            ObjectNode imported = saved.has("entries") ? (ObjectNode) saved.get("entries") : saved.putObject("entries");
+            boolean initialized = saved.path("initialized").asBoolean();
+            // Feed documents are usually newest-first; enqueue older new entries first.
+            for (int i = entries.size() - 1; i >= 0; i--)
+            {
+                FeedReader.Entry entry = entries.get(i);
+                if (!imported.has(entry.key()))
+                {
+                    ObjectNode archived = imported.putObject(entry.key());
+                    archived.set("payload", entry.payload());
+                    archived.put("importedAt", now);
+                }
+                if (seen.has(entry.key()))
+                    continue;
+                seen.put(entry.key(), true);
+                if (initialized)
+                {
+                    for (AppConfig.Webhook webhook : config.webhooks())
+                    {
+                        if (!webhook.enabled())
+                            continue;
+                        ObjectNode delivery = pending.addObject();
+                        delivery.put("feedUrl", feed.url());
+                        delivery.put("webhookUrl", webhook.url());
+                        delivery.put("deliveryId", FeedReader.hash(feed.url() + "\n" + entry.key() + "\n" + webhook.url()));
+                        delivery.set("payload", entry.payload());
+                        delivery.put("attempts", 0);
+                        delivery.put("nextAttemptAt", now);
+                    }
+                }
+            }
+            saved.put("initialized", true);
+            saved.put("etag", response.getHeaders().get(HttpHeader.ETAG));
+            saved.put("lastModified", response.getHeaders().get(HttpHeader.LAST_MODIFIED));
+            saved.put("lastSuccessAt", now);
+            saved.remove("error");
+        }
+        catch (Exception e)
+        {
+            if (e instanceof InterruptedException)
+                Thread.currentThread().interrupt();
+            saved.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            System.err.println("Feed fetch failed (" + feed.url() + "): " + saved.get("error").asText());
+        }
+    }
+
+    private void deliver(AppConfig config, long now) throws Exception
+    {
+        Set<String> activeFeeds = new HashSet<>();
+        Set<String> activeWebhooks = new HashSet<>();
+        config.feeds().stream().filter(AppConfig.Feed::enabled).forEach(feed -> activeFeeds.add(feed.url()));
+        config.webhooks().stream().filter(AppConfig.Webhook::enabled).forEach(webhook -> activeWebhooks.add(webhook.url()));
+        ArrayNode pending = (ArrayNode) state.get("pending");
+        int attempted = 0;
+        for (int i = 0; i < pending.size() && attempted < 20;)
+        {
+            ObjectNode delivery = (ObjectNode) pending.get(i);
+            if (!activeFeeds.contains(delivery.get("feedUrl").asText())
+                || !activeWebhooks.contains(delivery.get("webhookUrl").asText())
+                || now < delivery.get("nextAttemptAt").asLong())
+            {
+                i++;
+                continue;
+            }
+            attempted++;
+            boolean success = false;
+            long retryAt = 0;
+            try
+            {
+                Request request = client.newRequest(delivery.get("webhookUrl").asText())
+                    .method("POST").followRedirects(false).timeout(30, TimeUnit.SECONDS)
+                    .headers(headers -> headers.put("X-RSS-Delivery-ID", delivery.get("deliveryId").asText()))
+                    .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(delivery.get("payload"))));
+                ContentResponse response = send(request, 64 * 1024);
+                if (response.getStatus() < 200 || response.getStatus() >= 300)
+                {
+                    if (response.getStatus() == 429 || response.getStatus() == 503)
+                        retryAt = retryAfter(response, clock.millis());
+                    throw new IOException("Webhook returned HTTP " + response.getStatus());
+                }
+                success = true;
+            }
+            catch (Exception e)
+            {
+                if (e instanceof InterruptedException)
+                    Thread.currentThread().interrupt();
+                int attempts = Math.min(30, delivery.get("attempts").asInt() + 1);
+                long delay = Math.min(3600, 30L << Math.min(attempts - 1, 7));
+                delivery.put("attempts", attempts);
+                delivery.put("nextAttemptAt", Math.max(clock.millis() + delay * 1000, retryAt));
+                delivery.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                System.err.println("Webhook delivery failed (" + delivery.get("webhookUrl").asText()
+                    + "): " + delivery.get("error").asText());
+            }
+            if (success)
+                pending.remove(i);
+            else
+                i++;
+            JsonFiles.write(path, state);
+        }
+    }
+
+    private static ContentResponse send(Request request, int maxBytes) throws Exception
+    {
+        FutureResponseListener listener = new FutureResponseListener(request, maxBytes);
+        request.send(listener);
+        try
+        {
+            return listener.get(35, TimeUnit.SECONDS);
+        }
+        catch (Exception e)
+        {
+            request.abort(e);
+            throw e;
+        }
+    }
+
+    private static long retryAfter(ContentResponse response, long now)
+    {
+        String value = response.getHeaders().get(HttpHeader.RETRY_AFTER);
+        if (value == null)
+            return now;
+        try
+        {
+            long seconds = Long.parseLong(value.trim());
+            return now + Math.min(86400, Math.max(0, seconds)) * 1000;
+        }
+        catch (NumberFormatException e)
+        {
+            try
+            {
+                long date = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
+                return Math.min(now + 86400000L, Math.max(now, date));
+            }
+            catch (DateTimeParseException invalid)
+            {
+                System.err.println("Ignoring invalid Retry-After header: " + value);
+                return now;
+            }
+        }
+    }
+
+    private static void reconcile(ObjectNode state, AppConfig config)
+    {
+        Set<String> feeds = new HashSet<>();
+        Set<String> webhooks = new HashSet<>();
+        config.feeds().forEach(feed -> feeds.add(feed.url()));
+        config.webhooks().forEach(webhook -> webhooks.add(webhook.url()));
+        Iterator<String> names = state.get("feeds").fieldNames();
+        while (names.hasNext())
+            if (!feeds.contains(names.next()))
+                names.remove();
+        ArrayNode pending = (ArrayNode) state.get("pending");
+        for (int i = pending.size() - 1; i >= 0; i--)
+            if (!feeds.contains(pending.get(i).get("feedUrl").asText())
+                || !webhooks.contains(pending.get(i).get("webhookUrl").asText()))
+                pending.remove(i);
+    }
+
+    ObjectNode status()
+    {
+        return status.deepCopy();
+    }
+
+    ObjectNode entries(int offset, int limit, String feedUrl)
+    {
+        if (offset < 0 || limit < 1 || limit > 100)
+            throw new IllegalArgumentException("offset must be nonnegative and limit must be between 1 and 100");
+        List<ObjectNode> filtered = history.stream()
+            .filter(entry -> feedUrl == null || feedUrl.equals(entry.get("feedUrl").asText())).toList();
+        ObjectNode result = JsonFiles.JSON.createObjectNode();
+        result.put("total", filtered.size()).put("offset", offset).put("limit", limit);
+        ArrayNode entries = result.putArray("entries");
+        int end = (int) Math.min((long) offset + limit, filtered.size());
+        for (int i = offset; i < end; i++)
+            entries.add(filtered.get(i).deepCopy());
+        return result;
+    }
+
+    ObjectNode testSend(String entryId, String webhookUrl) throws Exception
+    {
+        if (configs.get().webhooks().stream().noneMatch(webhook -> webhook.url().equals(webhookUrl)))
+            throw new IllegalArgumentException("Select a configured webhook endpoint");
+        ObjectNode imported = history.stream().filter(entry -> entry.get("id").asText().equals(entryId))
+            .findFirst().orElseThrow(() -> new IllegalArgumentException("Imported entry not found"));
+        String deliveryId = "test-" + UUID.randomUUID();
+        Request request = client.newRequest(webhookUrl).method("POST").followRedirects(false)
+            .timeout(30, TimeUnit.SECONDS)
+            .headers(headers -> headers.put("X-RSS-Delivery-ID", deliveryId).put("X-RSS-Test", "true"))
+            .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(imported.get("payload"))));
+        ContentResponse response = send(request, 64 * 1024);
+        if (response.getStatus() < 200 || response.getStatus() >= 300)
+            throw new IOException("Test webhook returned HTTP " + response.getStatus());
+        return JsonFiles.JSON.createObjectNode().put("statusCode", response.getStatus())
+            .put("entryId", entryId).put("webhookUrl", webhookUrl).put("deliveryId", deliveryId);
+    }
+
+    private void publishStatus(String error)
+    {
+        List<ObjectNode> imported = new ArrayList<>();
+        ObjectNode view = JsonFiles.JSON.createObjectNode();
+        ObjectNode feeds = view.putObject("feeds");
+        state.get("feeds").fields().forEachRemaining(entry -> {
+            ObjectNode feed = ((ObjectNode) entry.getValue()).deepCopy();
+            feed.remove(List.of("seen", "entries"));
+            feed.put("seenCount", entry.getValue().get("seen").size());
+            feeds.set(entry.getKey(), feed);
+            entry.getValue().path("entries").fields().forEachRemaining(archived -> {
+                ObjectNode item = ((ObjectNode) archived.getValue()).deepCopy();
+                item.put("id", FeedReader.hash(entry.getKey() + "\n" + archived.getKey()));
+                item.put("feedUrl", entry.getKey());
+                imported.add(item);
+            });
+        });
+        imported.sort(Comparator.<ObjectNode>comparingLong(entry -> entry.get("importedAt").asLong())
+            .thenComparing(entry -> entry.path("payload").path("publishedAt").asText(""))
+            .thenComparing(entry -> entry.get("id").asText()).reversed());
+        history = List.copyOf(imported);
+        view.put("pendingCount", state.get("pending").size());
+        ArrayNode failures = view.putArray("failures");
+        for (JsonNode delivery : state.get("pending"))
+            if (delivery.has("error"))
+                failures.addObject().put("webhookUrl", delivery.get("webhookUrl").asText())
+                    .put("error", delivery.get("error").asText())
+                    .put("nextAttemptAt", delivery.get("nextAttemptAt").asLong());
+        if (error != null)
+            view.put("error", error);
+        status = view;
+    }
+
+    private static void validateState(JsonNode state) throws IOException
+    {
+        if (!state.isObject() || !state.path("feeds").isObject() || !state.path("pending").isArray())
+            throw new IOException("Invalid delivery state file");
+        for (JsonNode feed : state.get("feeds"))
+        {
+            if (!feed.isObject() || !feed.path("initialized").isBoolean() || !feed.path("seen").isObject())
+                throw new IOException("Invalid feed state");
+            for (String field : List.of("nextPollAt", "lastCheckedAt", "lastSuccessAt"))
+                if (feed.has(field) && (!feed.get(field).isIntegralNumber() || !feed.get(field).canConvertToLong()))
+                    throw new IOException("Invalid feed state timestamp");
+            for (String field : List.of("etag", "lastModified", "error"))
+                if (feed.hasNonNull(field) && !feed.get(field).isTextual())
+                    throw new IOException("Invalid feed state field: " + field);
+            if (feed.has("entries"))
+            {
+                if (!feed.get("entries").isObject())
+                    throw new IOException("Invalid imported entry history");
+                for (JsonNode entry : feed.get("entries"))
+                    if (!entry.isObject() || !entry.path("payload").isObject()
+                        || !entry.path("importedAt").isIntegralNumber() || !entry.path("importedAt").canConvertToLong())
+                        throw new IOException("Invalid imported entry");
+            }
+        }
+        for (JsonNode delivery : state.get("pending"))
+        {
+            if (!delivery.isObject() || !delivery.path("payload").isObject()
+                || !delivery.path("feedUrl").isTextual() || !delivery.path("webhookUrl").isTextual()
+                || !delivery.path("deliveryId").isTextual() || !delivery.path("attempts").isIntegralNumber()
+                || !delivery.path("attempts").canConvertToInt() || delivery.path("attempts").asInt() < 0
+                || delivery.path("attempts").asInt() > 30
+                || !delivery.path("nextAttemptAt").isIntegralNumber()
+                || !delivery.path("nextAttemptAt").canConvertToLong()
+                || (delivery.has("error") && !delivery.get("error").isTextual()))
+                throw new IOException("Invalid queued webhook state");
+        }
+    }
+
+    @Override
+    public void close() throws Exception
+    {
+        if (!closed.compareAndSet(false, true))
+            return;
+        scheduler.shutdownNow();
+        if (!scheduler.awaitTermination(35, TimeUnit.SECONDS))
+            System.err.println("Feed scheduler did not stop within 35 seconds");
+        client.stop();
+    }
+}

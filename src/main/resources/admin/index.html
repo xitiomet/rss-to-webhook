@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>RSS to Webhook</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+    <header>
+        <div><p class="eyebrow">FEED AUTOMATION</p><h1>RSS to Webhook</h1></div>
+        <span class="badge">Jetty admin</span>
+    </header>
+    <p class="intro">Follow your feeds. Send new stories straight to your webhooks.</p>
+    <div id="message" role="status" aria-live="polite"></div>
+    <form id="configuration">
+        <section>
+            <div class="section-heading"><div><h2>RSS &amp; Atom feeds</h2><p>First scans establish a baseline. Only new entries are delivered.</p></div><button id="add-feed" type="button">+ Add feed</button></div>
+            <div id="feeds" class="rows"></div>
+        </section>
+        <section>
+            <div class="section-heading"><div><h2>Webhook endpoints</h2><p>Every new entry is posted as JSON to every enabled endpoint.</p></div><button id="add-webhook" type="button">+ Add webhook</button></div>
+            <div id="webhooks" class="rows"></div>
+        </section>
+        <div class="actions"><p>Changes take effect after saving. Disabling pauses queued deliveries; removing discards them.</p><button id="save" class="primary" type="submit" disabled>Save configuration</button></div>
+    </form>
+    <section>
+        <div class="section-heading"><div><h2>Imported entries</h2><p>Browse saved entries, inspect their JSON, and send a one-off test.</p></div><button id="refresh-entries" type="button">Refresh entries</button></div>
+        <div class="entry-controls">
+            <label>Filter by feed<select id="entry-feed"><option value="">All feeds</option></select></label>
+            <label>Test endpoint<select id="test-endpoint"><option value="">Configure an endpoint first</option></select></label>
+        </div>
+        <p id="entry-message" role="status" aria-live="polite"></p>
+        <div id="entries" class="entries"></div>
+        <div class="pagination"><button id="previous-entries" type="button" disabled>Previous</button><span id="entry-page"></span><button id="next-entries" type="button" disabled>Next</button></div>
+    </section>
+    <section>
+        <div class="section-heading"><div><h2>Delivery status</h2><p id="pending">Loading status...</p></div><button id="refresh" type="button">Refresh</button></div>
+        <div id="status" class="status"></div>
+    </section>
+    <footer>Polling defaults to 15 minutes. Failed deliveries retry automatically.</footer>
+</main>
+</body>
+</html>

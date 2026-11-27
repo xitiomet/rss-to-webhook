@@ -1,15 +1,156 @@
-## RSS to Webhook
+# RSS to Webhook
 
-A Simple way to have RSS feeds create webhooks
+A Java 21+ service that polls RSS/Atom feeds and posts new entries as JSON to
+webhook endpoints. An embedded Jetty server provides the configuration interface.
 
-To compile this project please run:
+## Run
+
 ```bash
-$ mvn package
+./run.sh --port 8080 --config-file config.json --password 'choose-a-password'
+# Windows: run.cmd --port 8080 --config-file config.json --password "choose-a-password"
 ```
-from a terminal.
 
-To compile and run it straight from the sources (arguments are passed to the program):
-```bash
-$ ./run.sh [args...]      # Linux / macOS
-> run.cmd [args...]        # Windows
+Open **http://127.0.0.1:8080/** and sign in with username **admin** and the supplied
+password. Add feed URLs and webhook URLs, set polling intervals, then select
+**Save configuration**. All enabled webhooks receive entries from all enabled feeds.
+The status panel shows fetch errors, known entry counts, and pending delivery failures.
+The **Imported entries** panel lists saved entries (including the initial baseline),
+with feed filtering, pagination, and expandable JSON payloads. Select a configured
+**Test endpoint** and use an entry's **Test send** button to send it immediately.
+Disabled endpoints can be tested before enabling automatic delivery.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `-p`, `--port <port>` | `8080` | Jetty HTTP port (1–65535) |
+| `-f`, `--config-file <path>` | `config.json` | Persistent JSON configuration |
+| `--password <password>` | none | Protect the entire admin interface and API using HTTP Basic auth |
+| `--bind-address <address>` | `127.0.0.1` | Listen address; non-loopback addresses require a password |
+| `-?`, `--help` | | Show usage |
+
+Without a password, the interface is accessible only on localhost by default.
+For remote access, use e.g. `--bind-address 0.0.0.0 --password ...`, and place Jetty
+behind an HTTPS reverse proxy or access it over an SSH tunnel. Basic auth over plain
+HTTP does **not** encrypt credentials. Command-line passwords may be visible in
+process listings. Only trusted administrators should have access: configured
+feed/webhook URLs can reach services accessible to this machine.
+
+## Configuration and delivery behavior
+
+The configuration is created automatically, including parent directories, and
+saved atomically by the web interface:
+
+```json
+{
+  "feeds": [
+    {
+      "url": "https://example.org/feed.xml",
+      "intervalSeconds": 900,
+      "enabled": true
+    }
+  ],
+  "webhooks": [
+    {
+      "url": "https://example.org/webhook",
+      "enabled": true
+    }
+  ]
+}
 ```
+
+URLs must be absolute HTTP(S) URLs without embedded credentials or fragments.
+Intervals default to **15 minutes**, with a **60-second minimum** and **24-hour
+maximum**. Omitted `enabled` fields default to `true`. Invalid configurations are
+rejected without replacing the saved configuration. Manual file edits require a
+restart; web interface changes are picked up automatically.
+
+* The **first successful scan** of a feed records its current entries without
+  sending them. Later unseen entries are sent; adding a webhook does not backfill.
+* Imported payloads are retained in the state file and available after restart.
+  They preserve the entry as first imported; later edits with the same ID do not
+  replace the saved payload. Removing a feed also removes its imported history.
+* Manual test sends use the same JSON payload and report the receiver's HTTP
+  result immediately. They do not modify deduplication or automatic delivery queues,
+  and are not retried automatically. Each test has a fresh `X-RSS-Delivery-ID`
+  prefixed with `test-` and an `X-RSS-Test: true` header.
+* RSS and Atom are normalized using ROME. GUID/Atom ID, then link, then a content
+  fingerprint identifies entries. Edits with an unchanged ID do not trigger a new post.
+* Requests use a user agent, `ETag`/`If-None-Match`, and
+  `Last-Modified`/`If-Modified-Since`. HTTP 304 avoids reprocessing unchanged feeds.
+  HTTP 429/503 `Retry-After` is honored (up to 24 hours).
+* Requests have a 10-second connection timeout and 30-second total timeout.
+  Feed responses are limited to 5 MiB; webhook responses to 64 KiB. XML DTDs and
+  external entities are disabled. HTML content is preserved as **strings**, not rendered.
+* Entries are queued durably **before** sending. Each endpoint is retried
+  independently on network errors or non-2xx responses, with exponential backoff
+  from 30 seconds to one hour. Webhook redirects are not followed.
+* Delivery is **at least once**: a crash after a receiver accepts a POST but before
+  state is saved can cause a duplicate. Receivers can deduplicate using the stable
+  `X-RSS-Delivery-ID` header. A 2xx response acknowledges delivery.
+* Disabling a feed stops its polling and pauses its queued deliveries. Disabling an
+  endpoint pauses its queue. Removing a feed/endpoint discards its pending deliveries;
+  removing a feed also removes its baseline. Re-adding it starts a fresh baseline.
+  Entries discovered while no endpoints are enabled are recorded, not backfilled.
+* Polling and delivery share one background worker, with at most 20 delivery
+  attempts per pass. Slow endpoints may delay scans; configured intervals are a
+  minimum spacing, not a real-time schedule.
+
+State is stored beside the config in **`<config-file>.state.json`**, retaining known
+entry fingerprints and payload history, conditional request headers, scheduled scans, and pending
+deliveries across restarts. Back up **both** files and run only one instance per
+configuration. Corrupt files fail startup rather than silently resetting state.
+History and persistent failures are retained, so state can grow over time.
+Passwords are never written to either file.
+
+### Webhook payload
+
+Each POST has `Content-Type: application/json` and represents one normalized entry:
+
+```json
+{
+  "feedUrl": "https://example.org/feed.xml",
+  "feedTitle": "Example news",
+  "id": "story-123",
+  "title": "A new story",
+  "link": "https://example.org/story-123",
+  "author": "Alice",
+  "publishedAt": "2026-01-01T12:00:00Z",
+  "updatedAt": null,
+  "summary": "<p>A short summary</p>",
+  "content": [{"type": "text/html", "value": "<p>Full story</p>"}],
+  "categories": ["news"]
+}
+```
+
+Missing scalar fields are `null`; content/categories are arrays. Dates are UTC
+ISO-8601 strings. This is an entry-oriented RSS/Atom normalization, not a
+lossless conversion of every vendor-specific XML extension.
+
+The authenticated API supports:
+
+* `GET /api/config` and `PUT /api/config` to read/save configuration.
+* `GET /api/status` for polling/delivery status.
+* `GET /api/entries?offset=0&limit=20&feedUrl=...` for imported entries. The optional
+  `feedUrl` filter is an exact match; limit defaults to 50 and is capped at 100.
+  Responses contain `entries`, `total`, `offset`, and `limit`; each entry contains
+  its browser `id`, `feedUrl`, `importedAt` (epoch milliseconds), and `payload`.
+* `POST /api/test-send` with `{"entryId":"<browser id>","webhookUrl":"<configured URL>"}`
+  for an immediate test delivery. Success returns the receiver's `statusCode` and
+  the test `deliveryId`; receiver/network failures return HTTP 502 with an error.
+
+Write requests require `Content-Type: application/json`. Cross-origin write
+requests are rejected. Older state files without payload history are upgraded
+by importing entries still present in the next successful feed scan, without
+replaying already-seen entries.
+
+## Build and test
+
+```bash
+mvn test
+# Portable executable JAR, without platform-specific native installers:
+mvn package -P '!linux-build,!windows-build,!mac-build'
+java -jar target/rss-to-webhook-1.0.jar --port 8080 --config-file config.json
+```
+
+`mvn package` retains the project's platform-specific GraalVM native image and
+installer builds, requiring their native toolchains. Source launchers (`run.sh`
+and `run.cmd`) compile and run without building the native installers.
