@@ -74,7 +74,7 @@ function readRows(container, isFeed) {
 
 async function refreshStatus() {
     try {
-        const data = await api('/api/status');
+        const data = await api('api/status');
         document.getElementById('pending').textContent = `${data.pendingCount} queued deliveries`;
         const status = document.getElementById('status');
         status.replaceChildren();
@@ -130,7 +130,7 @@ async function refreshEntries() {
     const query = new URLSearchParams({ offset: entryOffset, limit: entryLimit });
     if (entryFeed.value) query.set('feedUrl', entryFeed.value);
     try {
-        const data = await api(`/api/entries?${query}`);
+        const data = await api(`api/entries?${query}`);
         if (request !== entryRequest) return;
         if (entryOffset >= data.total && entryOffset > 0) {
             entryOffset = Math.max(0, Math.floor((data.total - 1) / entryLimit) * entryLimit);
@@ -165,7 +165,7 @@ async function refreshEntries() {
                 test.disabled = true;
                 entryMessage(`Sending "${entry.payload.title || entry.payload.id}" to ${endpoint}...`);
                 try {
-                    const result = await api('/api/test-send', {
+                    const result = await api('api/test-send', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ entryId: entry.id, webhookUrl: endpoint })
@@ -208,7 +208,7 @@ document.getElementById('configuration').addEventListener('submit', async event 
     if (!loaded) return;
     saveButton.disabled = true;
     try {
-        const config = await api('/api/config', {
+        const config = await api('api/config', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ feeds: readRows(feeds, true), webhooks: readRows(webhooks, false) })
@@ -226,7 +226,7 @@ document.getElementById('configuration').addEventListener('submit', async event 
 
 async function load() {
     try {
-        const config = await api('/api/config');
+        const config = await api('api/config');
         feeds.replaceChildren();
         webhooks.replaceChildren();
         config.feeds.forEach(feed => addRow(feeds, feed, true));

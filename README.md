@@ -34,6 +34,27 @@ HTTP does **not** encrypt credentials. Command-line passwords may be visible in
 process listings. Only trusted administrators should have access: configured
 feed/webhook URLs can reach services accessible to this machine.
 
+### Reverse proxy under a subpath
+
+The admin UI uses only relative URLs, so it can be mounted below any path. Include
+the trailing slash in the `proxy_pass` URL so nginx strips the prefix, and forward
+the original host and scheme so cross-origin protection works with HTTPS:
+
+```nginx
+location = /rsstowh { return 301 /rsstowh/; }
+location /rsstowh/ {
+    proxy_pass http://127.0.0.1:8080/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Open the UI as `https://example.com/rsstowh/` (with the trailing slash).
+Forwarded headers are honored, so keep Jetty bound to localhost or otherwise
+reachable only through the proxy.
+
 ## Configuration and delivery behavior
 
 The configuration is created automatically, including parent directories, and

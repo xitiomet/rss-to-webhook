@@ -44,6 +44,8 @@ class AdminServletTest
                     .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, page.statusCode());
                 assertTrue(page.body().contains("RSS to Webhook"));
+                assertTrue(page.body().contains("href=\"style.css\"") && page.body().contains("src=\"app.js\""));
+                assertFalse(page.body().matches("(?s).*(href|src)=\"/.*"), "UI must work below a proxy path prefix");
                 assertTrue(page.headers().firstValue("Content-Security-Policy").orElseThrow().contains("frame-ancestors 'none'"));
                 assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + "/app.js"))
                     .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
@@ -56,6 +58,12 @@ class AdminServletTest
                 assertEquals(120, new ConfigStore(file).get().feeds().getFirst().intervalSeconds());
                 assertFalse(Files.readString(file).contains("test-password"));
                 assertEquals(403, put(client, base, auth, valid, "http://other.example", "application/json").statusCode());
+                HttpResponse<String> proxied = client.send(HttpRequest.newBuilder(URI.create(base + "/api/config"))
+                    .header("Authorization", auth).header("Origin", "https://admin.example")
+                    .header("X-Forwarded-Proto", "https").header("X-Forwarded-Host", "admin.example")
+                    .header("Content-Type", "application/json").PUT(HttpRequest.BodyPublishers.ofString(valid)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, proxied.statusCode(), "HTTPS reverse proxy origin must be accepted");
                 assertEquals(415, put(client, base, auth, valid, base, "text/plain").statusCode());
                 assertEquals(400, put(client, base, auth, valid.replace("120", "59"), base, "application/json").statusCode());
                 assertEquals(400, put(client, base, auth, "{", base, "application/json").statusCode());

@@ -154,8 +154,7 @@ final class AdminServlet extends HttpServlet
     private static JsonNode readBody(HttpServletRequest request, HttpServletResponse response) throws IOException
     {
         String origin = request.getHeader("Origin");
-        String ownOrigin = request.getScheme() + "://" + request.getHeader("Host");
-        if (origin != null && !origin.equals(ownOrigin))
+        if (origin != null && !sameOrigin(origin, request))
         {
             error(response, 403, "Cross-origin requests are not allowed");
             return null;
@@ -186,6 +185,23 @@ final class AdminServlet extends HttpServlet
         {
             error(response, 400, e.getMessage());
             return null;
+        }
+    }
+
+    // Uses the effective request origin, including Forwarded/X-Forwarded-* headers applied by Jetty.
+    private static boolean sameOrigin(String origin, HttpServletRequest request)
+    {
+        try
+        {
+            java.net.URI uri = java.net.URI.create(origin);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            int port = uri.getPort() != -1 ? uri.getPort() : "https".equals(scheme) ? 443 : "http".equals(scheme) ? 80 : -1;
+            return scheme.equalsIgnoreCase(request.getScheme()) && uri.getHost() != null
+                && uri.getHost().equalsIgnoreCase(request.getServerName()) && port == request.getServerPort();
+        }
+        catch (IllegalArgumentException e)
+        {
+            return false;
         }
     }
 
