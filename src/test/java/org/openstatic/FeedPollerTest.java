@@ -162,6 +162,17 @@ class FeedPollerTest
                 assertEquals(2, fixtures.flaky.size());
                 assertEquals(fixtures.ids.get(0), fixtures.ids.get(1), "Retry ID must be stable across restart");
                 assertEquals(0, restarted.status().get("pendingCount").asInt());
+                JsonNode log = restarted.deliveries(0, 10, null, false);
+                assertEquals(3, log.get("total").asInt(), "Log must persist across restart");
+                JsonNode retried = log.get("deliveries").get(0);
+                assertTrue(retried.get("success").asBoolean());
+                assertEquals(2, retried.get("attempt").asInt());
+                assertEquals(fixtures.url("/flaky"), retried.get("webhookUrl").asText());
+                assertFalse(retried.get("test").asBoolean());
+                JsonNode failed = restarted.deliveries(0, 10, fixtures.url("/flaky"), true).get("deliveries");
+                assertEquals(1, failed.size());
+                assertEquals(503, failed.get(0).get("statusCode").asInt());
+                assertTrue(failed.get(0).get("error").asText().contains("503"));
                 clock.advance(30);
                 restarted.tick();
                 assertEquals("\"v2\"", fixtures.etagReceived);

@@ -7,6 +7,7 @@ import java.time.Clock;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -41,6 +42,9 @@ final class FeedPoller implements AutoCloseable
     private ObjectNode state;
     private volatile ObjectNode status = JsonFiles.JSON.createObjectNode();
     private volatile List<ObjectNode> history = List.of();
+    static final int LOG_LIMIT = 500;
+    private final Path logPath;
+    private final ArrayDeque<ObjectNode> log = new ArrayDeque<>();
 
     FeedPoller(ConfigStore configs) throws Exception
     {
@@ -65,6 +69,8 @@ final class FeedPoller implements AutoCloseable
             state.putArray("pending");
             JsonFiles.write(path, state);
         }
+        this.logPath = configs.logPath();
+        loadLog();
         client.setUserAgentField(new org.eclipse.jetty.http.HttpField(HttpHeader.USER_AGENT, "RSS-to-Webhook/1.0"));
         client.setConnectTimeout(10000);
         client.start();
@@ -212,6 +218,10 @@ final class FeedPoller implements AutoCloseable
             attempted++;
             boolean success = false;
             long retryAt = 0;
+            long startedAt = clock.millis();
+            long started = System.nanoTime();
+            Integer statusCode = null;
+            String error = null;
             try
             {
                 Request request = client.newRequest(delivery.get("webhookUrl").asText())
@@ -219,6 +229,7 @@ final class FeedPoller implements AutoCloseable
                     .headers(headers -> headers.put("X-RSS-Delivery-ID", delivery.get("deliveryId").asText()))
                     .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(delivery.get("payload"))));
                 ContentResponse response = send(request, 64 * 1024);
+                statusCode = response.getStatus();
                 if (response.getStatus() < 200 || response.getStatus() >= 300)
                 {
                     if (response.getStatus() == 429 || response.getStatus() == 503)
@@ -235,10 +246,14 @@ final class FeedPoller implements AutoCloseable
                 long delay = Math.min(3600, 30L << Math.min(attempts - 1, 7));
                 delivery.put("attempts", attempts);
                 delivery.put("nextAttemptAt", Math.max(clock.millis() + delay * 1000, retryAt));
-                delivery.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
-                System.err.println("Webhook delivery failed (" + delivery.get("webhookUrl").asText()
-                    + "): " + delivery.get("error").asText());
+                error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                delivery.put("error", error);
+                System.err.println("Webhook delivery failed (" + delivery.get("webhookUrl").asText() + "): " + error);
             }
+            record(delivery.get("feedUrl").asText(), delivery.get("webhookUrl").asText(),
+                delivery.get("deliveryId").asText(), delivery.get("payload"), false,
+                success ? delivery.get("attempts").asInt() + 1 : delivery.get("attempts").asInt(),
+                statusCode, error, startedAt, started);
             if (success)
                 pending.remove(i);
             else
@@ -331,15 +346,107 @@ final class FeedPoller implements AutoCloseable
         ObjectNode imported = history.stream().filter(entry -> entry.get("id").asText().equals(entryId))
             .findFirst().orElseThrow(() -> new IllegalArgumentException("Imported entry not found"));
         String deliveryId = "test-" + UUID.randomUUID();
-        Request request = client.newRequest(webhookUrl).method("POST").followRedirects(false)
-            .timeout(30, TimeUnit.SECONDS)
-            .headers(headers -> headers.put("X-RSS-Delivery-ID", deliveryId).put("X-RSS-Test", "true"))
-            .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(imported.get("payload"))));
-        ContentResponse response = send(request, 64 * 1024);
-        if (response.getStatus() < 200 || response.getStatus() >= 300)
-            throw new IOException("Test webhook returned HTTP " + response.getStatus());
-        return JsonFiles.JSON.createObjectNode().put("statusCode", response.getStatus())
+        long startedAt = clock.millis();
+        long started = System.nanoTime();
+        Integer statusCode = null;
+        try
+        {
+            Request request = client.newRequest(webhookUrl).method("POST").followRedirects(false)
+                .timeout(30, TimeUnit.SECONDS)
+                .headers(headers -> headers.put("X-RSS-Delivery-ID", deliveryId).put("X-RSS-Test", "true"))
+                .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(imported.get("payload"))));
+            ContentResponse response = send(request, 64 * 1024);
+            statusCode = response.getStatus();
+            if (response.getStatus() < 200 || response.getStatus() >= 300)
+                throw new IOException("Test webhook returned HTTP " + response.getStatus());
+            record(imported.get("feedUrl").asText(), webhookUrl, deliveryId, imported.get("payload"), true, 1,
+                statusCode, null, startedAt, started);
+        }
+        catch (Exception e)
+        {
+            record(imported.get("feedUrl").asText(), webhookUrl, deliveryId, imported.get("payload"), true, 1,
+                statusCode, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), startedAt, started);
+            throw e;
+        }
+        return JsonFiles.JSON.createObjectNode().put("statusCode", statusCode)
             .put("entryId", entryId).put("webhookUrl", webhookUrl).put("deliveryId", deliveryId);
+    }
+
+    ObjectNode deliveries(int offset, int limit, String webhookUrl, boolean failedOnly)
+    {
+        if (offset < 0 || limit < 1 || limit > 100)
+            throw new IllegalArgumentException("offset must be nonnegative and limit must be between 1 and 100");
+        List<ObjectNode> filtered;
+        synchronized (log)
+        {
+            filtered = log.stream()
+                .filter(item -> webhookUrl == null || webhookUrl.equals(item.path("webhookUrl").asText()))
+                .filter(item -> !failedOnly || !item.path("success").asBoolean()).toList();
+        }
+        ObjectNode result = JsonFiles.JSON.createObjectNode();
+        result.put("total", filtered.size()).put("offset", offset).put("limit", limit);
+        ArrayNode items = result.putArray("deliveries");
+        int end = (int) Math.min((long) offset + limit, filtered.size());
+        for (int i = offset; i < end; i++)
+            items.add(filtered.get(i).deepCopy());
+        return result;
+    }
+
+    private void record(String feedUrl, String webhookUrl, String deliveryId, JsonNode payload, boolean test,
+        int attempt, Integer statusCode, String error, long startedAt, long startedNanos)
+    {
+        ObjectNode item = JsonFiles.JSON.createObjectNode();
+        item.put("id", UUID.randomUUID().toString());
+        item.put("at", startedAt);
+        item.put("durationMs", (System.nanoTime() - startedNanos) / 1_000_000);
+        item.put("feedUrl", feedUrl);
+        item.put("webhookUrl", webhookUrl);
+        item.put("deliveryId", deliveryId);
+        item.put("title", payload.path("title").asText(""));
+        item.put("link", payload.path("link").asText(""));
+        item.put("test", test);
+        item.put("attempt", attempt);
+        item.put("success", error == null);
+        if (statusCode != null)
+            item.put("statusCode", statusCode);
+        if (error != null)
+            item.put("error", error);
+        synchronized (log)
+        {
+            log.addFirst(item);
+            while (log.size() > LOG_LIMIT)
+                log.removeLast();
+            try
+            {
+                ArrayNode array = JsonFiles.JSON.createArrayNode();
+                log.forEach(array::add);
+                JsonFiles.write(logPath, array);
+            }
+            catch (IOException e)
+            {
+                System.err.println("Unable to write webhook log: " + e.getMessage());
+            }
+        }
+    }
+
+    private void loadLog()
+    {
+        if (!Files.exists(logPath))
+            return;
+        try
+        {
+            JsonNode loaded = JsonFiles.read(logPath);
+            if (!loaded.isArray())
+                throw new IOException("expected a JSON array");
+            for (JsonNode item : loaded)
+                if (item.isObject() && item.path("at").canConvertToLong() && item.path("webhookUrl").isTextual()
+                    && item.path("success").isBoolean() && log.size() < LOG_LIMIT)
+                    log.addLast((ObjectNode) item);
+        }
+        catch (IOException e)
+        {
+            System.err.println("Ignoring unreadable webhook log " + logPath + ": " + e.getMessage());
+        }
     }
 
     private void publishStatus(String error)

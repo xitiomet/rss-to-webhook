@@ -18,6 +18,11 @@ function notify(text, error = false) {
 
 async function api(path, options) {
     const response = await fetch(path, options);
+    if (response.status === 401) {
+        // Session expired or signed out elsewhere: reload to show the sign-in page.
+        location.reload();
+        throw new Error('Signed out');
+    }
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `Request failed: HTTP ${response.status}`);
     return data;
@@ -123,7 +128,95 @@ function updateEntryControls(config) {
     }
     options(entryFeed, config.feeds, 'All feeds');
     options(testEndpoint, config.webhooks, config.webhooks.length ? 'Select an endpoint' : 'Configure an endpoint first');
+    options(logEndpoint, config.webhooks, 'All endpoints');
 }
+
+const logEndpoint = document.getElementById('log-endpoint');
+const logFailed = document.getElementById('log-failed');
+const logLimit = 25;
+let logOffset = 0;
+let logRequest = 0;
+
+function logMessage(text, error = false) {
+    const target = document.getElementById('log-message');
+    target.textContent = text;
+    target.className = error ? 'error' : 'success';
+}
+
+async function refreshLog() {
+    const request = ++logRequest;
+    const query = new URLSearchParams({ offset: logOffset, limit: logLimit });
+    if (logEndpoint.value) query.set('webhookUrl', logEndpoint.value);
+    if (logFailed.checked) query.set('failed', 'true');
+    try {
+        const data = await api(`api/deliveries?${query}`);
+        if (request !== logRequest) return;
+        if (logOffset >= data.total && logOffset > 0) {
+            logOffset = Math.max(0, Math.floor((data.total - 1) / logLimit) * logLimit);
+            return refreshLog();
+        }
+        const rows = document.getElementById('log-rows');
+        rows.replaceChildren();
+        function cell(row, text, className) {
+            const td = document.createElement('td');
+            td.textContent = text;
+            if (className) td.className = className;
+            row.append(td);
+            return td;
+        }
+        for (const item of data.deliveries) {
+            const row = document.createElement('tr');
+            cell(row, new Date(item.at).toLocaleString(), 'nowrap');
+            const result = cell(row, '');
+            const pill = document.createElement('span');
+            pill.className = item.success ? 'pill ok' : 'pill fail';
+            pill.textContent = item.statusCode ? `HTTP ${item.statusCode}` : 'Failed';
+            result.append(pill);
+            if (item.test) {
+                const test = document.createElement('span');
+                test.className = 'pill test';
+                test.textContent = 'Test';
+                result.append(test);
+            }
+            cell(row, item.webhookUrl, 'wrap');
+            cell(row, item.title || '(Untitled entry)', 'wrap');
+            const details = [`Attempt ${item.attempt}`, `${item.durationMs} ms`, `ID ${item.deliveryId}`];
+            if (item.error) details.unshift(item.error);
+            const detail = cell(row, details.join(' · '), 'wrap muted');
+            if (item.error) detail.classList.add('error');
+            rows.append(row);
+        }
+        if (!data.deliveries.length) {
+            const row = document.createElement('tr');
+            const td = cell(row, logFailed.checked || logEndpoint.value
+                ? 'No webhook calls match these filters.' : 'No webhooks have been triggered yet.', 'empty');
+            td.colSpan = 5;
+            rows.append(row);
+        }
+        document.getElementById('log-page').textContent = data.total
+            ? `${data.offset + 1}-${data.offset + data.deliveries.length} of ${data.total} calls` : '0 calls';
+        document.getElementById('previous-log').disabled = logOffset === 0;
+        document.getElementById('next-log').disabled = logOffset + data.deliveries.length >= data.total;
+    } catch (error) {
+        if (request === logRequest) logMessage(`Unable to load webhook log: ${error.message}`, true);
+    }
+}
+
+logEndpoint.addEventListener('change', () => { logOffset = 0; refreshLog(); });
+logFailed.addEventListener('change', () => { logOffset = 0; refreshLog(); });
+document.getElementById('refresh-log').addEventListener('click', refreshLog);
+document.getElementById('previous-log').addEventListener('click', () => {
+    logOffset = Math.max(0, logOffset - logLimit);
+    refreshLog();
+});
+document.getElementById('next-log').addEventListener('click', () => {
+    logOffset += logLimit;
+    refreshLog();
+});
+document.getElementById('logout').addEventListener('click', async () => {
+    await fetch('logout', { method: 'POST' });
+    location.reload();
+});
 
 async function refreshEntries() {
     const request = ++entryRequest;
@@ -175,6 +268,7 @@ async function refreshEntries() {
                     entryMessage(error.message, true);
                 } finally {
                     test.disabled = false;
+                    refreshLog();
                 }
             });
             card.append(heading, meta, details, test);
@@ -234,12 +328,15 @@ async function load() {
         updateEntryControls(config);
         loaded = true;
         saveButton.disabled = false;
+        api('api/session').then(session => { document.getElementById('logout').hidden = !session.passwordProtected; })
+            .catch(() => {});
         await refreshStatus();
         await refreshEntries();
+        await refreshLog();
     } catch (error) {
         notify(`Unable to load configuration. Reload to try again: ${error.message}`, true);
     }
 }
 
 load();
-setInterval(refreshStatus, 10000);
+setInterval(() => { refreshStatus(); refreshLog(); }, 10000);

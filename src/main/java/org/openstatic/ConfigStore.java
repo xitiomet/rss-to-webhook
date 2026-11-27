@@ -36,4 +36,9 @@ final class ConfigStore
     {
         return path.resolveSibling(path.getFileName() + ".state.json");
     }
+
+    Path logPath()
+    {
+        return path.resolveSibling(path.getFileName() + ".log.json");
+    }
 }

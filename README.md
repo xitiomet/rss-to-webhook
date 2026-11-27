@@ -6,33 +6,47 @@ webhook endpoints. An embedded Jetty server provides the configuration interface
 ## Run
 
 ```bash
-./run.sh --port 8080 --config-file config.json --password 'choose-a-password'
-# Windows: run.cmd --port 8080 --config-file config.json --password "choose-a-password"
+./run.sh --password 'choose-a-password'
+# Windows: run.cmd --password "choose-a-password"
 ```
 
-Open **http://127.0.0.1:8080/** and sign in with username **admin** and the supplied
-password. Add feed URLs and webhook URLs, set polling intervals, then select
+Open **http://127.0.0.1:28215/** and enter the supplied password on the sign-in
+page. Add feed URLs and webhook URLs, set polling intervals, then select
 **Save configuration**. All enabled webhooks receive entries from all enabled feeds.
 The status panel shows fetch errors, known entry counts, and pending delivery failures.
 The **Imported entries** panel lists saved entries (including the initial baseline),
 with feed filtering, pagination, and expandable JSON payloads. Select a configured
 **Test endpoint** and use an entry's **Test send** button to send it immediately.
 Disabled endpoints can be tested before enabling automatic delivery.
+The **Webhook log** panel lists every triggered webhook (automatic deliveries,
+retries, and test sends), newest first, with the HTTP status or error, attempt
+number, duration, and delivery ID. Filter by endpoint or show only failures.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-p`, `--port <port>` | `8080` | Jetty HTTP port (1–65535) |
-| `-f`, `--config-file <path>` | `config.json` | Persistent JSON configuration |
-| `--password <password>` | none | Protect the entire admin interface and API using HTTP Basic auth |
+| `-p`, `--port <port>` | `28215` | Jetty HTTP port (1–65535) |
+| `-f`, `--config-file <path>` | `.rss-to-webhook.json` | Persistent JSON configuration (see below) |
+| `--password <password>` | none | Require this password on the admin sign-in page; protects the UI and API |
 | `--bind-address <address>` | `127.0.0.1` | Listen address; non-loopback addresses require a password |
 | `-?`, `--help` | | Show usage |
 
+Without `--config-file`, the configuration is `.rss-to-webhook.json` in the directory
+the program was launched from. If that directory is not writable, it falls back to
+`.rss-to-webhook.json` in the user's home directory. The startup output prints the
+file in use.
+
 Without a password, the interface is accessible only on localhost by default.
 For remote access, use e.g. `--bind-address 0.0.0.0 --password ...`, and place Jetty
-behind an HTTPS reverse proxy or access it over an SSH tunnel. Basic auth over plain
-HTTP does **not** encrypt credentials. Command-line passwords may be visible in
+behind an HTTPS reverse proxy or access it over an SSH tunnel. Plain HTTP does
+**not** encrypt the password or session cookie. Command-line passwords may be visible in
 process listings. Only trusted administrators should have access: configured
 feed/webhook URLs can reach services accessible to this machine.
+
+Signing in creates an `HttpOnly`, `SameSite=Strict` session cookie (marked `Secure`
+over HTTPS, including behind a proxy sending `X-Forwarded-Proto: https`). Sessions
+expire after 12 hours of inactivity, end on **Sign out**, and are cleared when the
+service restarts. After 5 failed attempts from one address within 5 minutes,
+further sign-ins are refused with HTTP 429 until the window passes.
 
 ### Reverse proxy under a subpath
 
@@ -43,7 +57,7 @@ the original host and scheme so cross-origin protection works with HTTPS:
 ```nginx
 location = /rsstowh { return 301 /rsstowh/; }
 location /rsstowh/ {
-    proxy_pass http://127.0.0.1:8080/;
+    proxy_pass http://127.0.0.1:28215/;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -120,6 +134,8 @@ entry fingerprints and payload history, conditional request headers, scheduled s
 deliveries across restarts. Back up **both** files and run only one instance per
 configuration. Corrupt files fail startup rather than silently resetting state.
 History and persistent failures are retained, so state can grow over time.
+The webhook log is kept separately in **`<config-file>.log.json`** (the most recent
+500 calls); an unreadable log is ignored at startup rather than blocking it.
 Passwords are never written to either file.
 
 ### Webhook payload
@@ -146,7 +162,9 @@ Missing scalar fields are `null`; content/categories are arrays. Dates are UTC
 ISO-8601 strings. This is an entry-oriented RSS/Atom normalization, not a
 lossless conversion of every vendor-specific XML extension.
 
-The authenticated API supports:
+Scripts can authenticate with `POST /login` and `{"password":"..."}`, then send the
+returned `rsswh_session` cookie; `POST /logout` ends the session. The authenticated
+API supports:
 
 * `GET /api/config` and `PUT /api/config` to read/save configuration.
 * `GET /api/status` for polling/delivery status.
@@ -157,6 +175,10 @@ The authenticated API supports:
 * `POST /api/test-send` with `{"entryId":"<browser id>","webhookUrl":"<configured URL>"}`
   for an immediate test delivery. Success returns the receiver's `statusCode` and
   the test `deliveryId`; receiver/network failures return HTTP 502 with an error.
+* `GET /api/deliveries?offset=0&limit=25&webhookUrl=...&failed=true` for the webhook
+  log, newest first (limit capped at 100). Each item has `at` (epoch milliseconds),
+  `webhookUrl`, `feedUrl`, `title`, `link`, `success`, `statusCode` (when a response
+  was received), `error`, `attempt`, `durationMs`, `deliveryId`, and `test`.
 
 Write requests require `Content-Type: application/json`. Cross-origin write
 requests are rejected. Older state files without payload history are upgraded
@@ -169,7 +191,7 @@ replaying already-seen entries.
 mvn test
 # Portable executable JAR, without platform-specific native installers:
 mvn package -P '!linux-build,!windows-build,!mac-build'
-java -jar target/rss-to-webhook-1.0.jar --port 8080 --config-file config.json
+java -jar target/rss-to-webhook-1.0.jar
 ```
 
 `mvn package` retains the project's platform-specific GraalVM native image and

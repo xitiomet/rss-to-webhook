@@ -856,6 +856,12 @@
       "glob": "admin/index.html"
     },
     {
+      "glob": "admin/login.html"
+    },
+    {
+      "glob": "admin/login.js"
+    },
+    {
       "glob": "admin/style.css"
     },
     {

@@ -5,3 +5,5 @@ dependency-reduced-pom.xml
 config.json
 *.state.json
 .vscode/
+*.log.json
+.rss-to-webhook.json

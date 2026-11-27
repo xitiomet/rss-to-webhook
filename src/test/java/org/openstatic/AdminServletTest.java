@@ -6,10 +6,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Base64;
 
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
@@ -32,23 +30,41 @@ class AdminServletTest
             {
                 server.start();
                 String base = "http://127.0.0.1:" + ((ServerConnector) server.getConnectors()[0]).getLocalPort();
-                String auth = "Basic " + Base64.getEncoder().encodeToString("admin:test-password".getBytes(StandardCharsets.UTF_8));
-                for (String path : new String[] { "/", "/app.js", "/api/config", "/api/status", "/api/entries", "/api/test-send" })
+                for (String path : new String[] { "/style.css", "/login.js" })
+                    assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + path)).build(),
+                        HttpResponse.BodyHandlers.ofString()).statusCode(), "Sign-in page assets must be public");
+                HttpResponse<String> loginPage = client.send(HttpRequest.newBuilder(URI.create(base + "/")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, loginPage.statusCode());
+                assertTrue(loginPage.body().contains("src=\"login.js\"") && !loginPage.body().contains("app.js"));
+                assertTrue(loginPage.headers().firstValue("WWW-Authenticate").isEmpty());
+                for (String path : new String[] { "/app.js", "/api/config", "/api/status", "/api/entries", "/api/deliveries", "/api/test-send" })
                 {
                     HttpResponse<String> denied = client.send(HttpRequest.newBuilder(URI.create(base + path)).build(),
                         HttpResponse.BodyHandlers.ofString());
                     assertEquals(401, denied.statusCode());
-                    assertTrue(denied.headers().firstValue("WWW-Authenticate").orElseThrow().contains("Basic"));
+                    assertTrue(denied.headers().firstValue("WWW-Authenticate").isEmpty(), "Browser Basic auth prompt must not appear");
                 }
+                assertEquals(401, login(client, base, "wrong").statusCode());
+                assertEquals(403, client.send(HttpRequest.newBuilder(URI.create(base + "/login"))
+                    .header("Origin", "http://other.example").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"password\":\"test-password\"}")).build(),
+                    HttpResponse.BodyHandlers.ofString()).statusCode());
+                HttpResponse<String> signedIn = login(client, base, "test-password");
+                assertEquals(200, signedIn.statusCode());
+                String setCookie = signedIn.headers().firstValue("Set-Cookie").orElseThrow();
+                assertTrue(setCookie.contains("HttpOnly") && setCookie.contains("SameSite=Strict"));
+                assertFalse(setCookie.contains("Path="), "Cookie must default to the proxy mount path");
+                String auth = setCookie.split(";", 2)[0];
                 HttpResponse<String> page = client.send(HttpRequest.newBuilder(URI.create(base + "/"))
-                    .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString());
+                    .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, page.statusCode());
                 assertTrue(page.body().contains("RSS to Webhook"));
                 assertTrue(page.body().contains("href=\"style.css\"") && page.body().contains("src=\"app.js\""));
                 assertFalse(page.body().matches("(?s).*(href|src)=\"/.*"), "UI must work below a proxy path prefix");
                 assertTrue(page.headers().firstValue("Content-Security-Policy").orElseThrow().contains("frame-ancestors 'none'"));
                 assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + "/app.js"))
-                    .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+                    .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
                 String valid = """
                     {"feeds":[{"url":"https://example.org/rss","intervalSeconds":120}],
                      "webhooks":[{"url":"https://example.org/hook"}]}
@@ -59,7 +75,7 @@ class AdminServletTest
                 assertFalse(Files.readString(file).contains("test-password"));
                 assertEquals(403, put(client, base, auth, valid, "http://other.example", "application/json").statusCode());
                 HttpResponse<String> proxied = client.send(HttpRequest.newBuilder(URI.create(base + "/api/config"))
-                    .header("Authorization", auth).header("Origin", "https://admin.example")
+                    .header("Cookie", auth).header("Origin", "https://admin.example")
                     .header("X-Forwarded-Proto", "https").header("X-Forwarded-Host", "admin.example")
                     .header("Content-Type", "application/json").PUT(HttpRequest.BodyPublishers.ofString(valid)).build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -70,9 +86,18 @@ class AdminServletTest
                 assertEquals(400, put(client, base, auth, valid + " {}", base, "application/json").statusCode());
                 assertEquals(120, config.get().feeds().getFirst().intervalSeconds(), "Rejected updates must preserve configuration");
                 HttpResponse<String> status = client.send(HttpRequest.newBuilder(URI.create(base + "/api/status"))
-                    .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString());
+                    .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, status.statusCode());
                 assertEquals(0, JsonFiles.JSON.readTree(status.body()).get("pendingCount").asInt());
+                assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + "/logout")).header("Cookie", auth)
+                    .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+                assertEquals(401, client.send(HttpRequest.newBuilder(URI.create(base + "/api/status"))
+                    .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString()).statusCode(), "Sign-out must end the session");
+                for (int i = 0; i < 5; i++)
+                    assertEquals(401, login(client, base, "guess-" + i).statusCode());
+                HttpResponse<String> throttled = login(client, base, "test-password");
+                assertEquals(429, throttled.statusCode(), "Repeated failures must be throttled");
+                assertTrue(throttled.headers().firstValue("Retry-After").isPresent());
             }
             finally
             {
@@ -99,9 +124,9 @@ class AdminServletTest
                 {
                     server.start();
                     String base = "http://127.0.0.1:" + ((ServerConnector) server.getConnectors()[0]).getLocalPort();
-                    String auth = "Basic " + Base64.getEncoder().encodeToString("admin:pw".getBytes(StandardCharsets.UTF_8));
+                    String auth = login(client, base, "pw").headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
                     HttpResponse<String> page = client.send(HttpRequest.newBuilder(URI.create(base + "/api/entries?limit=1"))
-                        .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString());
+                        .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString());
                     assertEquals(200, page.statusCode());
                     var entries = JsonFiles.JSON.readTree(page.body());
                     assertEquals(1, entries.get("total").asInt());
@@ -122,9 +147,17 @@ class AdminServletTest
                     assertEquals(502, failed.statusCode());
                     assertTrue(JsonFiles.JSON.readTree(failed.body()).get("error").asText().contains("503"));
                     assertEquals(0, poller.status().get("pendingCount").asInt());
+                    HttpResponse<String> logPage = client.send(HttpRequest.newBuilder(URI.create(base + "/api/deliveries?failed=true"))
+                        .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString());
+                    assertEquals(200, logPage.statusCode());
+                    var failedLog = JsonFiles.JSON.readTree(logPage.body());
+                    assertEquals(1, failedLog.get("total").asInt());
+                    assertEquals(fixtures.url("/flaky"), failedLog.get("deliveries").get(0).get("webhookUrl").asText());
+                    assertTrue(failedLog.get("deliveries").get(0).get("test").asBoolean());
+                    assertEquals(2, poller.deliveries(0, 10, null, false).get("total").asInt());
                     for (String query : new String[] { "offset=-1", "limit=101", "offset=abc" })
                         assertEquals(400, client.send(HttpRequest.newBuilder(URI.create(base + "/api/entries?" + query))
-                            .header("Authorization", auth).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+                            .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
                 }
                 finally
                 {
@@ -134,10 +167,17 @@ class AdminServletTest
         }
     }
 
+    private static HttpResponse<String> login(HttpClient client, String base, String password) throws Exception
+    {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/login")).header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(JsonFiles.JSON.createObjectNode().put("password", password).toString())).build(),
+            HttpResponse.BodyHandlers.ofString());
+    }
+
     private static HttpResponse<String> post(HttpClient client, String base, String auth, String body, String origin) throws Exception
     {
         return client.send(HttpRequest.newBuilder(URI.create(base + "/api/test-send"))
-            .header("Authorization", auth).header("Origin", origin).header("Content-Type", "application/json")
+            .header("Cookie", auth).header("Origin", origin).header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }
 
@@ -145,7 +185,7 @@ class AdminServletTest
         String origin, String contentType) throws Exception
     {
         return client.send(HttpRequest.newBuilder(URI.create(base + "/api/config"))
-            .header("Authorization", auth).header("Origin", origin).header("Content-Type", contentType)
+            .header("Cookie", auth).header("Origin", origin).header("Content-Type", contentType)
             .PUT(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }
 
@@ -161,6 +201,18 @@ class AdminServletTest
         assertEquals(9091, longArguments.port());
         assertEquals(Path.of("other.json"), longArguments.configFile());
         assertTrue(RSStoWebhookMain.parseArguments(new String[] { "--help" }).help());
+        var defaults = RSStoWebhookMain.parseArguments(new String[0]);
+        assertEquals(28215, defaults.port());
+        assertEquals(Path.of("").toAbsolutePath().resolve(".rss-to-webhook.json"), defaults.configFile());
+        Path launch = Files.createDirectories(directory.resolve("launch"));
+        Path home = Files.createDirectories(directory.resolve("home"));
+        assertEquals(launch.resolve(".rss-to-webhook.json"), RSStoWebhookMain.defaultConfigFile(launch, home));
+        try (var probes = Files.list(launch))
+        {
+            assertEquals(0, probes.count(), "Writability probe must not leave files behind");
+        }
+        assertEquals(home.resolve(".rss-to-webhook.json"),
+            RSStoWebhookMain.defaultConfigFile(directory.resolve("missing-or-unwritable"), home));
         assertThrows(org.apache.commons.cli.ParseException.class,
             () -> RSStoWebhookMain.parseArguments(new String[] { "-p", "0" }));
         assertThrows(org.apache.commons.cli.ParseException.class,

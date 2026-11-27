@@ -4,12 +4,19 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.ArrayDeque;
 import java.util.Base64;
+import java.util.Deque;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -17,16 +24,22 @@ import jakarta.servlet.http.HttpServletResponse;
 final class AdminServlet extends HttpServlet
 {
     private static final int MAX_CONFIG_BYTES = 1024 * 1024;
+    static final String COOKIE = "rsswh_session";
+    private static final long SESSION_IDLE_MILLIS = 12L * 60 * 60 * 1000;
+    private static final int MAX_FAILURES = 5;
+    private static final long FAILURE_WINDOW_MILLIS = 5L * 60 * 1000;
     private final ConfigStore configs;
     private final FeedPoller poller;
-    private final byte[] authorization;
+    private final byte[] passwordHash;
+    private final SecureRandom random = new SecureRandom();
+    private final Map<String, Long> sessions = new ConcurrentHashMap<>();
+    private final Map<String, Deque<Long>> failures = new ConcurrentHashMap<>();
 
     AdminServlet(ConfigStore configs, FeedPoller poller, String password)
     {
         this.configs = configs;
         this.poller = poller;
-        authorization = password == null ? null : ("Basic " + Base64.getEncoder()
-            .encodeToString(("admin:" + password).getBytes(StandardCharsets.UTF_8))).getBytes(StandardCharsets.UTF_8);
+        passwordHash = password == null ? null : sha256(password);
     }
 
     @Override
@@ -38,35 +51,58 @@ final class AdminServlet extends HttpServlet
         response.setHeader("Referrer-Policy", "no-referrer");
         response.setHeader("Content-Security-Policy",
             "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-        String provided = request.getHeader("Authorization");
-        if (authorization != null && (provided == null
-            || !MessageDigest.isEqual(authorization, provided.getBytes(StandardCharsets.UTF_8))))
-        {
-            response.setHeader("WWW-Authenticate", "Basic realm=\"RSS to Webhook\", charset=\"UTF-8\"");
-            error(response, 401, "Authentication required");
-            return;
-        }
         String path = request.getPathInfo();
         if (path == null)
             path = "/";
-        if ("GET".equals(request.getMethod()))
+        String method = request.getMethod();
+        if ("GET".equals(method) && "/style.css".equals(path))
+        {
+            resource(response, "/admin/style.css", "text/css");
+            return;
+        }
+        if ("GET".equals(method) && "/login.js".equals(path))
+        {
+            resource(response, "/admin/login.js", "text/javascript");
+            return;
+        }
+        if ("POST".equals(method) && "/login".equals(path))
+        {
+            login(request, response);
+            return;
+        }
+        if ("POST".equals(method) && "/logout".equals(path))
+        {
+            logout(request, response);
+            return;
+        }
+        if (!authenticated(request))
+        {
+            if ("GET".equals(method) && "/".equals(path))
+                resource(response, "/admin/login.html", "text/html");
+            else
+                error(response, 401, "Authentication required");
+            return;
+        }
+        if ("GET".equals(method))
         {
             switch (path)
             {
                 case "/api/config" -> json(response, 200, configs.get().toJson());
                 case "/api/status" -> json(response, 200, poller.status());
+                case "/api/session" -> json(response, 200,
+                    JsonFiles.JSON.createObjectNode().put("passwordProtected", passwordHash != null));
                 case "/api/entries" -> browse(request, response);
+                case "/api/deliveries" -> deliveries(request, response);
                 case "/" -> resource(response, "/admin/index.html", "text/html");
                 case "/app.js" -> resource(response, "/admin/app.js", "text/javascript");
-                case "/style.css" -> resource(response, "/admin/style.css", "text/css");
                 default -> error(response, 404, "Not found");
             }
         }
-        else if ("PUT".equals(request.getMethod()) && "/api/config".equals(path))
+        else if ("PUT".equals(method) && "/api/config".equals(path))
         {
             save(request, response);
         }
-        else if ("POST".equals(request.getMethod()) && "/api/test-send".equals(path))
+        else if ("POST".equals(method) && "/api/test-send".equals(path))
         {
             testSend(request, response);
         }
@@ -74,6 +110,129 @@ final class AdminServlet extends HttpServlet
         {
             response.setHeader("Allow", "/api/config".equals(path) ? "GET, PUT" : "/api/test-send".equals(path) ? "POST" : "GET");
             error(response, 405, "Method not allowed");
+        }
+    }
+
+    private boolean authenticated(HttpServletRequest request)
+    {
+        if (passwordHash == null)
+            return true;
+        String token = sessionToken(request);
+        if (token == null)
+            return false;
+        long now = System.currentTimeMillis();
+        Long expires = sessions.get(token);
+        if (expires == null || expires < now)
+        {
+            sessions.remove(token);
+            return false;
+        }
+        sessions.put(token, now + SESSION_IDLE_MILLIS);
+        return true;
+    }
+
+    private static String sessionToken(HttpServletRequest request)
+    {
+        Cookie[] cookies = request.getCookies();
+        if (cookies != null)
+            for (Cookie cookie : cookies)
+                if (COOKIE.equals(cookie.getName()))
+                    return cookie.getValue();
+        return null;
+    }
+
+    private void login(HttpServletRequest request, HttpServletResponse response) throws IOException
+    {
+        JsonNode body = readBody(request, response);
+        if (body == null)
+            return;
+        if (!body.isObject() || !body.path("password").isTextual() || body.size() != 1)
+        {
+            error(response, 400, "Provide a password string");
+            return;
+        }
+        if (passwordHash == null)
+        {
+            json(response, 200, JsonFiles.JSON.createObjectNode().put("passwordProtected", false));
+            return;
+        }
+        long now = System.currentTimeMillis();
+        String client = request.getRemoteAddr();
+        failures.values().forEach(times -> { synchronized (times) { times.removeIf(time -> time < now - FAILURE_WINDOW_MILLIS); } });
+        failures.values().removeIf(times -> { synchronized (times) { return times.isEmpty(); } });
+        if (failures.size() > 10000)
+            failures.clear();
+        Deque<Long> attempts = failures.computeIfAbsent(client, key -> new ArrayDeque<>());
+        synchronized (attempts)
+        {
+            if (attempts.size() >= MAX_FAILURES)
+            {
+                long retry = Math.max(1, (attempts.peekFirst() + FAILURE_WINDOW_MILLIS - now + 999) / 1000);
+                response.setHeader("Retry-After", Long.toString(retry));
+                error(response, 429, "Too many failed sign-in attempts. Try again in " + retry + " seconds.");
+                return;
+            }
+            if (!MessageDigest.isEqual(passwordHash, sha256(body.get("password").asText())))
+            {
+                attempts.addLast(now);
+                error(response, 401, "Incorrect password");
+                return;
+            }
+            attempts.clear();
+        }
+        sessions.values().removeIf(expires -> expires < now);
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        sessions.put(token, now + SESSION_IDLE_MILLIS);
+        // No Path attribute: the browser scopes the cookie to the directory of this request, i.e. the mount path.
+        response.addHeader("Set-Cookie", COOKIE + "=" + token + "; HttpOnly; SameSite=Strict"
+            + (request.isSecure() ? "; Secure" : ""));
+        json(response, 200, JsonFiles.JSON.createObjectNode().put("passwordProtected", true));
+    }
+
+    private void logout(HttpServletRequest request, HttpServletResponse response) throws IOException
+    {
+        String origin = request.getHeader("Origin");
+        if (origin != null && !sameOrigin(origin, request))
+        {
+            error(response, 403, "Cross-origin requests are not allowed");
+            return;
+        }
+        String token = sessionToken(request);
+        if (token != null)
+            sessions.remove(token);
+        response.addHeader("Set-Cookie", COOKIE + "=; Max-Age=0; HttpOnly; SameSite=Strict"
+            + (request.isSecure() ? "; Secure" : ""));
+        json(response, 200, JsonFiles.JSON.createObjectNode().put("signedOut", true));
+    }
+
+    private static byte[] sha256(String value)
+    {
+        try
+        {
+            return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+        }
+        catch (NoSuchAlgorithmException e)
+        {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void deliveries(HttpServletRequest request, HttpServletResponse response) throws IOException
+    {
+        try
+        {
+            String offset = request.getParameter("offset");
+            String limit = request.getParameter("limit");
+            String webhookUrl = request.getParameter("webhookUrl");
+            json(response, 200, poller.deliveries(offset == null ? 0 : Integer.parseInt(offset),
+                limit == null ? 25 : Integer.parseInt(limit), webhookUrl == null || webhookUrl.isEmpty() ? null : webhookUrl,
+                "true".equals(request.getParameter("failed"))));
+        }
+        catch (IllegalArgumentException e)
+        {
+            error(response, 400, e instanceof NumberFormatException ? "offset and limit must be integers" : e.getMessage());
         }
     }
 

@@ -1,6 +1,8 @@
 package org.openstatic;
 
+import java.io.IOException;
 import java.net.InetAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import org.apache.commons.cli.CommandLine;
@@ -21,13 +23,41 @@ public class RSStoWebhookMain
 {
     record Arguments(int port, Path configFile, String password, String bindAddress, boolean help) {}
 
+    static final int DEFAULT_PORT = 28215;
+    static final String DEFAULT_CONFIG_NAME = ".rss-to-webhook.json";
+
+    // The state and log files live beside the config, so the whole directory must be writable.
+    static Path defaultConfigFile(Path launchDirectory, Path homeDirectory)
+    {
+        return (writable(launchDirectory) ? launchDirectory : homeDirectory).resolve(DEFAULT_CONFIG_NAME);
+    }
+
+    private static boolean writable(Path directory)
+    {
+        try
+        {
+            Files.deleteIfExists(Files.createTempFile(directory, ".rss-to-webhook", ".probe"));
+            return true;
+        }
+        catch (IOException | RuntimeException e)
+        {
+            return false;
+        }
+    }
+
+    private static Path defaultConfigFile()
+    {
+        return defaultConfigFile(Path.of("").toAbsolutePath(), Path.of(System.getProperty("user.home")));
+    }
+
     static Options options()
     {
         Options options = new Options();
         options.addOption(new Option("?", "help", false, "Shows help"));
-        options.addOption(new Option("p", "port", true, "HTTP server port (default: 8080)"));
-        options.addOption(new Option("f", "config-file", true, "Configuration file (default: config.json)"));
-        options.addOption(new Option(null, "password", true, "Admin password (username: admin)"));
+        options.addOption(new Option("p", "port", true, "HTTP server port (default: " + DEFAULT_PORT + ")"));
+        options.addOption(new Option("f", "config-file", true, "Configuration file (default: ./" + DEFAULT_CONFIG_NAME
+            + ", or ~/" + DEFAULT_CONFIG_NAME + " if the current directory is not writable)"));
+        options.addOption(new Option(null, "password", true, "Password for the admin sign-in page"));
         options.addOption(new Option(null, "bind-address", true, "Listen address (default: 127.0.0.1; remote access requires a password)"));
         return options;
     }
@@ -38,11 +68,11 @@ public class RSStoWebhookMain
         if (!cmd.getArgList().isEmpty())
             throw new ParseException("Unexpected positional arguments: " + cmd.getArgList());
         if (cmd.hasOption("help"))
-            return new Arguments(8080, Path.of("config.json"), null, "127.0.0.1", true);
+            return new Arguments(DEFAULT_PORT, null, null, "127.0.0.1", true);
         int port;
         try
         {
-            port = Integer.parseInt(cmd.getOptionValue("port", "8080"));
+            port = Integer.parseInt(cmd.getOptionValue("port", Integer.toString(DEFAULT_PORT)));
         }
         catch (NumberFormatException e)
         {
@@ -53,7 +83,7 @@ public class RSStoWebhookMain
         String password = cmd.getOptionValue("password");
         if (password != null && password.isEmpty())
             throw new ParseException("Password cannot be empty");
-        return new Arguments(port, Path.of(cmd.getOptionValue("config-file", "config.json")),
+        return new Arguments(port, cmd.hasOption("config-file") ? Path.of(cmd.getOptionValue("config-file")) : defaultConfigFile(),
             password, cmd.getOptionValue("bind-address", "127.0.0.1"), false);
     }
 

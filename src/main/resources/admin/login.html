@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sign in - RSS to Webhook</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="login.js" defer></script>
+</head>
+<body>
+<main class="login">
+    <header>
+        <div><p class="eyebrow">FEED AUTOMATION</p><h1>RSS to Webhook</h1></div>
+        <span class="badge">RSS to Webhook Admin</span>
+    </header>
+    <p class="intro">Sign in to manage feeds, webhooks, and deliveries.</p>
+    <section>
+        <form id="login-form">
+            <h2>Sign in</h2>
+            <label>Password<input id="password" type="password" autocomplete="current-password" required autofocus></label>
+            <p id="login-message" role="status" aria-live="polite"></p>
+            <button id="sign-in" class="primary" type="submit">Sign in</button>
+        </form>
+    </section>
+    <footer>Sessions stay signed in for 12 hours of inactivity.</footer>
+</main>
+</body>
+</html>
