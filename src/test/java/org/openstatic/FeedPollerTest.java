@@ -139,6 +139,41 @@ class FeedPollerTest
     }
 
     @Test
+    void webhookBodiesIncludeIconUrlOnlyWithPublicUrlAndIcon() throws Exception
+    {
+        try (Fixtures fixtures = new Fixtures())
+        {
+            String feed = fixtures.url("/feed");
+            ConfigStore config = new ConfigStore(directory.resolve("icon-url.json"));
+            config.save(new AppConfig(List.of(new AppConfig.Feed(feed, 60, true)),
+                List.of(new AppConfig.Webhook(fixtures.url("/good"), true)), "https://example.org/rsstowebhook/"));
+            String icon = "res/" + FeedReader.hash(feed) + ".png";
+            Files.write(config.resourceDirectory().resolve(icon.substring(4)), solidPng(4, 0xff00ff00));
+            TestClock clock = new TestClock();
+            try (FeedPoller poller = new FeedPoller(config, clock))
+            {
+                poller.tick();
+                clock.advance(60);
+                fixtures.version = 2;
+                poller.tick();
+                assertEquals("https://example.org/rsstowebhook/" + icon, fixtures.good.getFirst().get("iconUrl").asText());
+                String entryId = poller.entries(0, 1, feed).get("entries").get(0).get("id").asText();
+                assertFalse(poller.entries(0, 1, feed).get("entries").get(0).get("payload").has("iconUrl"),
+                    "Stored entries are not modified");
+                poller.testSend(entryId, fixtures.url("/good"));
+                assertEquals("https://example.org/rsstowebhook/" + icon, fixtures.good.getLast().get("iconUrl").asText());
+                config.save(config.get().withPublicUrl(""));
+                poller.testSend(entryId, fixtures.url("/good"));
+                assertFalse(fixtures.good.getLast().has("iconUrl"), "No iconUrl without a public URL");
+                config.save(config.get().withPublicUrl("https://example.org/rsstowebhook/"));
+                Files.delete(config.resourceDirectory().resolve(icon.substring(4)));
+                poller.testSend(entryId, fixtures.url("/good"));
+                assertFalse(fixtures.good.getLast().has("iconUrl"), "No iconUrl before the icon is imported");
+            }
+        }
+    }
+
+    @Test
     void baselineConditionalFetchAndDurableIndependentRetries() throws Exception
     {
         try (Fixtures fixtures = new Fixtures())
@@ -808,14 +843,140 @@ class FeedPollerTest
             + "<link rel=\"icon\" type=\"image/webp\" href=\"/icon.webp-endpoint\">"
             + "<link rel=\"icon\" href=\"ftp://example.org/icon.png\"></head>");
         List<IconDiscovery.Candidate> icons = parsed.icons();
-        assertEquals(3, icons.size(), icons.toString());
+        assertEquals(4, icons.size(), icons.toString());
         assertEquals(URI.create("https://example.org/tile.png"), icons.get(0).uri());
         assertEquals(144, icons.get(0).size());
         assertArrayEquals(png, icons.get(1).data());
-        assertEquals(URI.create("https://example.org/img/favicon.png"), icons.get(2).uri());
-        assertEquals(64, icons.get(2).size());
+        assertEquals("<svg/>", new String(icons.get(2).data(), StandardCharsets.UTF_8));
+        assertTrue(icons.get(2).vector());
+        assertEquals(URI.create("https://example.org/img/favicon.png"), icons.get(3).uri());
+        assertEquals(64, icons.get(3).size());
         assertNull(parsed.manifest());
-        assertEquals(List.of(icons.get(0), icons.get(1), icons.get(2)), IconDiscovery.rank(icons));
+        assertEquals(List.of(icons.get(0), icons.get(2), icons.get(1), icons.get(3)), IconDiscovery.rank(icons));
+        IconDiscovery.Page encoded = IconDiscovery.fromHtml(page,
+            "<link rel=icon href=\"data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E\">");
+        assertEquals("<svg xmlns='http://www.w3.org/2000/svg'/>", new String(encoded.icons().get(0).data(), StandardCharsets.UTF_8));
+    }
+
+    static final String MESHTASTIC_LOGO = """
+        <?xml version="1.0" encoding="UTF-8" standalone="no"?>
+        <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1"
+          width="512" height="512" viewBox="0 0 512 512" xml:space="preserve">
+          <defs><clipPath id="roundedCorners"><rect x="0" y="0" width="512" height="512" rx="64" ry="64"/></clipPath></defs>
+          <g clip-path="url(#roundedCorners)">
+            <g transform="matrix(1 0 0 1 256 256)">
+              <path style="fill: rgb(103, 234, 148); fill-rule: nonzero; opacity: 1" transform=" translate(-256, -256)"
+                d="M 0 0 L 512 0 L 512 512 L 0 512 z"/>
+            </g>
+            <g transform="matrix(1.79 0 0 1.79 313.74 258.36)">
+              <path style="stroke: none; fill: rgb(44, 45, 60); fill-rule: evenodd; opacity: 1" transform=" translate(-250.97, -362.41)"
+                d="M 250.908 330.267 L 193.126 415.005 L 180.938 406.694 L 244.802 313.037 C 246.174 311.024 248.453 309.819 250.889 309.816 C 253.326 309.814 255.606 311.015 256.982 313.026 L 320.994 406.536 L 308.821 414.869 L 250.908 330.267 Z"/>
+            </g>
+            <g transform="matrix(1.81 0 0 1.81 145 256.15)">
+              <path style="stroke: none; fill: rgb(44, 45, 60); fill-rule: evenodd; opacity: 1" transform=" translate(-115.14, -528.06)"
+                d="M 87.642 581.398 L 154.757 482.977 L 142.638 474.713 L 75.523 573.134 L 87.642 581.398 Z"/>
+            </g>
+          </g>
+        </svg>
+        """;
+
+    @Test
+    void svgIconsRenderWithoutAwt() throws Exception
+    {
+        IconRaster logo = IconRaster.decode(MESHTASTIC_LOGO.getBytes(StandardCharsets.UTF_8));
+        assertEquals(128, logo.width());
+        assertEquals(128, logo.height());
+        assertEquals(0, logo.pixels()[0], "Rounded-corner clip path");
+        assertEquals(0xff67ea94, logo.pixels()[10 * 128 + 64]);
+        assertEquals(0xff2c2d3c, logo.pixels()[42 * 128 + 78], "Right chevron");
+        assertEquals(0xff2c2d3c, logo.pixels()[64 * 128 + 36], "Left stroke");
+
+        IconRaster features = IconRaster.decode("""
+            <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100">
+             <style>/* icon */ .blue{fill:#0000ff} #big .x { fill: red } @media (min-width: 1px) { .blue { fill: green } }</style>
+             <defs>
+              <linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="black"/><stop offset="100%" style="stop-color:white"/></linearGradient>
+              <rect id="r" width="10" height="10"/>
+             </defs>
+             <rect x="0" y="0" width="100" height="20" fill="url(#g)"/>
+             <circle class="blue x" cx="25" cy="50" r="15"/>
+             <path d="M60 35h30v30h-30z M70 45h10v10h-10z" fill="lime" fill-rule="evenodd"/>
+             <line x1="0" y1="90" x2="100" y2="90" stroke="red" stroke-width="4"/>
+             <use xlink:href="#r" x="5" y="75" fill="orange"/>
+             <g transform="rotate(45 50 50)" opacity="0.5"><rect x="45" y="45" width="10" height="10" fill="black"/></g>
+            </svg>
+            """.getBytes(StandardCharsets.UTF_8));
+        int[] pixels = features.pixels();
+        assertTrue((pixels[12 * 128 + 2] & 0xff) < 16, "Gradient starts dark");
+        assertTrue((pixels[12 * 128 + 125] & 0xff) > 240, "Gradient ends light");
+        assertEquals(0xff0000ff, pixels[64 * 128 + 32], "Class selector; combinator and @media rules are ignored");
+        assertEquals(0xff00ff00, pixels[48 * 128 + 80]);
+        assertEquals(0, pixels[64 * 128 + 96], "Even-odd hole");
+        assertEquals(0xffff0000, pixels[115 * 128 + 64], "Stroke");
+        assertEquals(0xffffa500, pixels[102 * 128 + 12], "use inherits fill");
+        assertEquals(0x80000000, pixels[64 * 128 + 64], "Rotated group with opacity");
+
+        java.io.ByteArrayOutputStream compressed = new java.io.ByteArrayOutputStream();
+        try (var gzip = new java.util.zip.GZIPOutputStream(compressed))
+        {
+            gzip.write("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 1'><rect width='2' height='1' fill='#123456'/></svg>"
+                .getBytes(StandardCharsets.UTF_8));
+        }
+        IconRaster wide = IconRaster.decode(compressed.toByteArray());
+        assertEquals(128, wide.width());
+        assertEquals(64, wide.height());
+        assertEquals(0xff123456, wide.pixels()[32 * 128 + 64]);
+
+        assertThrows(IOException.class, () -> IconRaster.decode(
+            "<!DOCTYPE svg [<!ENTITY a \"aaaa\">]><svg xmlns='http://www.w3.org/2000/svg'>&a;</svg>".getBytes(StandardCharsets.UTF_8)));
+        assertThrows(IOException.class, () -> IconRaster.decode("<html><svg></svg></html>".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void svgOnlySitesUseTheirSvgIcon() throws Exception
+    {
+        try (Fixtures fixtures = new Fixtures())
+        {
+            List<String> requests = new CopyOnWriteArrayList<>();
+            fixtures.server.createContext("/", exchange -> {
+                String path = exchange.getRequestURI().getPath();
+                requests.add(path);
+                switch (path)
+                {
+                    case "/blog/rss.xml" -> Fixtures.respond(exchange, 200, "<rss version=\"2.0\"><channel><title>Blog</title><link>"
+                        + fixtures.url("/blog/") + "</link><description>Blog</description></channel></rss>");
+                    case "/blog/", "/" -> Fixtures.respond(exchange, 200,
+                        "<html><head><link data-rh=true rel=icon href=/img/logo.svg /></head><body></body></html>");
+                    case "/img/logo.svg" -> {
+                        exchange.getResponseHeaders().set("Content-Type", "image/svg+xml");
+                        Fixtures.respond(exchange, 200, MESHTASTIC_LOGO);
+                    }
+                    default -> Fixtures.respond(exchange, 404, "");
+                }
+            });
+            String feed = fixtures.url("/blog/rss.xml");
+            ConfigStore config = new ConfigStore(directory.resolve("svg-only.json"));
+            config.save(new AppConfig(List.of(new AppConfig.Feed(feed, "Blog", 60, true)), List.of()));
+            try (FeedPoller poller = new FeedPoller(config, new TestClock()))
+            {
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                do
+                {
+                    poller.tick();
+                    if (poller.status().get("feedIcons").size() == 1)
+                        break;
+                    Thread.sleep(25);
+                }
+                while (System.nanoTime() < deadline);
+                JsonNode icons = poller.status().get("feedIcons");
+                assertEquals(1, icons.size(), requests.toString());
+                BufferedImage icon = ImageIO.read(config.resourceDirectory().resolve(icons.get(feed).asText().substring(4)).toFile());
+                assertEquals(0xff67ea94, icon.getRGB(64, 10));
+                assertEquals(0, icon.getRGB(0, 0) >>> 24);
+            }
+            assertFalse(requests.contains("/favicon.ico"), requests.toString());
+        }
     }
 
     private static byte[] solidPng(int size, int color) throws IOException

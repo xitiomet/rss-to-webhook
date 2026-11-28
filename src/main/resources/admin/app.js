@@ -123,7 +123,8 @@ function addRow(container, item, isFeed) {
         notice.setAttribute('role', 'status');
         notice.hidden = true;
         row.append(notice);
-        const state = { manual: Boolean(item.url || item.name), url: null, promise: null, controller: null, autoName: null, version: 0 };
+        // "manual" rows keep their name; changing the URL clears it so the new feed's title replaces the name.
+        const state = { manual: Boolean(item.url || item.name), url: null, promise: null, controller: null, version: 0 };
         feedTitleLookups.set(row, state);
         const name = row.querySelector('.feed-name');
         const address = row.querySelector('.url');
@@ -132,14 +133,11 @@ function addRow(container, item, isFeed) {
             cancelFeedTitle(row);
         });
         address.addEventListener('input', () => {
-            if (!state.manual && state.url && state.url !== address.value.trim()) {
-                if (state.autoName !== null && name.value === state.autoName) name.value = '';
-                state.autoName = null;
-                cancelFeedTitle(row);
-            }
+            state.manual = false;
+            if (state.url !== address.value.trim()) cancelFeedTitle(row);
+            updateFeedRowIcon(row);
         });
         address.addEventListener('change', () => { lookupFeedTitle(row); });
-        address.addEventListener('input', () => updateFeedRowIcon(row));
         updateFeedRowIcon(row);
     } else {
         const selected = new Set(Array.from(feeds.children).filter(feed =>
@@ -192,11 +190,10 @@ function lookupFeedTitle(row) {
             if (state.version !== version || !row.isConnected || state.manual || address.value.trim() !== url) return;
             if (result.title) {
                 row.querySelector('.feed-name').value = result.title;
-                state.autoName = result.title;
                 titleMessage(row, 'Name set from feed title.');
                 updateFeedChoices();
             } else {
-                titleMessage(row, 'This feed has no title. Enter a name if desired.');
+                titleMessage(row, 'This feed has no title, so the name was not changed.');
             }
         } catch (error) {
             if (error.name === 'AbortError' || state.version !== version || !row.isConnected) return;
@@ -242,11 +239,7 @@ function updateFeedChoices() {
             description.textContent = name || url || 'New feed (enter a URL)';
             if (!feed.querySelector('.enabled').checked)
                 description.append(document.createTextNode(' (disabled)'));
-            if (name && url) {
-                const address = document.createElement('small');
-                address.textContent = url;
-                description.append(address);
-            }
+            if (url) label.title = url;
             checkbox.addEventListener('change', () => {
                 if (selection.all) {
                     selection.all = false;
@@ -467,6 +460,59 @@ document.getElementById('next-log').addEventListener('click', () => {
     logOffset += logLimit;
     refreshLog();
 });
+const settingsDialog = document.getElementById('settings-dialog');
+const settingsForm = document.getElementById('settings-form');
+const publicUrl = document.getElementById('public-url');
+
+function settingsMessage(text, error = false) {
+    const target = document.getElementById('settings-message');
+    target.textContent = text;
+    target.className = error ? 'error' : 'success';
+}
+
+document.getElementById('open-settings').addEventListener('click', async () => {
+    settingsMessage('');
+    settingsDialog.showModal();
+    publicUrl.focus();
+    try {
+        publicUrl.value = (await api('api/settings')).publicUrl;
+    } catch (error) {
+        settingsMessage(`Unable to load settings: ${error.message}`, true);
+    }
+});
+document.getElementById('fetch-public-url').addEventListener('click', () => {
+    // The admin page is served at the mount root, so its directory is the public URL.
+    const url = new URL('.', location.href);
+    url.search = '';
+    url.hash = '';
+    publicUrl.value = url.href;
+    publicUrl.focus();
+});
+document.getElementById('cancel-settings').addEventListener('click', () => settingsDialog.close());
+settingsForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!publicUrl.checkValidity()) {
+        publicUrl.reportValidity();
+        return;
+    }
+    const submit = settingsForm.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+        const result = await api('api/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ publicUrl: publicUrl.value.trim() })
+        });
+        publicUrl.value = result.publicUrl;
+        settingsDialog.close();
+        notify(result.publicUrl ? `Settings saved. Webhooks will include icon URLs under ${result.publicUrl}` : 'Settings saved. Icon URLs are disabled.');
+    } catch (error) {
+        settingsMessage(`Save failed: ${error.message}`, true);
+    } finally {
+        submit.disabled = false;
+    }
+});
+
 document.getElementById('logout').addEventListener('click', async () => {
     await fetch('logout', { method: 'POST' });
     location.reload();

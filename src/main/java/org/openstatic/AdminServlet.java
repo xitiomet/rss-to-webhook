@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServlet;
@@ -88,6 +89,13 @@ final class AdminServlet extends HttpServlet
             logout(request, response);
             return;
         }
+        // Webhook receivers fetch iconUrl links without a session, so icons are public once a public URL is configured.
+        if ("GET".equals(method) && path.startsWith("/res/") && !configs.get().publicUrl().isEmpty())
+        {
+            response.setHeader("Cache-Control", "public, max-age=86400");
+            feedIcon(response, path.substring("/res/".length()));
+            return;
+        }
         if (!authenticated(request))
         {
             if ("GET".equals(method) && "/".equals(path))
@@ -106,6 +114,7 @@ final class AdminServlet extends HttpServlet
             switch (path)
             {
                 case "/api/config" -> json(response, 200, configs.get().toJson());
+                case "/api/settings" -> json(response, 200, settings(configs.get()));
                 case "/api/status" -> json(response, 200, poller.status());
                 case "/api/session" -> json(response, 200,
                     JsonFiles.JSON.createObjectNode().put("passwordProtected", passwordHash != null));
@@ -120,6 +129,10 @@ final class AdminServlet extends HttpServlet
         {
             save(request, response);
         }
+        else if ("PUT".equals(method) && "/api/settings".equals(path))
+        {
+            saveSettings(request, response);
+        }
         else if ("POST".equals(method) && "/api/test-send".equals(path))
         {
             testSend(request, response);
@@ -130,7 +143,7 @@ final class AdminServlet extends HttpServlet
         }
         else
         {
-            response.setHeader("Allow", "/api/config".equals(path) ? "GET, PUT"
+            response.setHeader("Allow", "/api/config".equals(path) || "/api/settings".equals(path) ? "GET, PUT"
                 : "/api/test-send".equals(path) || "/api/feed-title".equals(path) ? "POST" : "GET");
             error(response, 405, "Method not allowed");
         }
@@ -274,9 +287,13 @@ final class AdminServlet extends HttpServlet
             error(response, 400, e.getMessage());
             return;
         }
+        AppConfig saved;
         try
         {
-            configs.save(replacement);
+            // The feeds/webhooks form omits publicUrl, which is managed in global settings.
+            AppConfig parsed = replacement;
+            saved = body.has("publicUrl") ? configs.update(current -> parsed)
+                : configs.update(current -> parsed.withPublicUrl(current.publicUrl()));
         }
         catch (IOException e)
         {
@@ -284,7 +301,43 @@ final class AdminServlet extends HttpServlet
             error(response, 500, "Unable to persist configuration; see server log");
             return;
         }
-        json(response, 200, replacement.toJson());
+        json(response, 200, saved.toJson());
+    }
+
+    private static ObjectNode settings(AppConfig config)
+    {
+        return JsonFiles.JSON.createObjectNode().put("publicUrl", config.publicUrl());
+    }
+
+    private void saveSettings(HttpServletRequest request, HttpServletResponse response) throws IOException
+    {
+        JsonNode body = readBody(request, response);
+        if (body == null)
+            return;
+        if (!body.isObject() || !body.path("publicUrl").isTextual() || body.size() != 1)
+        {
+            error(response, 400, "Provide a publicUrl string");
+            return;
+        }
+        String publicUrl;
+        try
+        {
+            publicUrl = AppConfig.validatePublicUrl(body.get("publicUrl").textValue());
+        }
+        catch (IllegalArgumentException e)
+        {
+            error(response, 400, e.getMessage());
+            return;
+        }
+        try
+        {
+            json(response, 200, settings(configs.update(current -> current.withPublicUrl(publicUrl))));
+        }
+        catch (IOException e)
+        {
+            System.err.println("Settings save failed: " + e.getMessage());
+            error(response, 500, "Unable to persist settings; see server log");
+        }
     }
 
     private void feedTitle(HttpServletRequest request, HttpServletResponse response) throws IOException

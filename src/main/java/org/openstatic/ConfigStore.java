@@ -34,6 +34,19 @@ final class ConfigStore
         config = replacement;
     }
 
+    interface Update
+    {
+        AppConfig apply(AppConfig current);
+    }
+
+    /** Atomically derives and saves a new configuration from the current one. */
+    synchronized AppConfig update(Update update) throws IOException
+    {
+        AppConfig replacement = update.apply(config);
+        save(replacement);
+        return replacement;
+    }
+
     Path statePath()
     {
         return path.resolveSibling(path.getFileName() + ".state.json");

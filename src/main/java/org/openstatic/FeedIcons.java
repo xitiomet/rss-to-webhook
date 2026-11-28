@@ -114,14 +114,21 @@ final class FeedIcons implements AutoCloseable
             && System.currentTimeMillis() >= nextAttempt.getOrDefault(feedUrl, 0L);
     }
 
+    /** Returns the icon's path relative to the admin root, or null if it has not been imported. */
+    String relativePath(String feedUrl)
+    {
+        Path icon = iconPath(feedUrl);
+        return Files.isRegularFile(icon, LinkOption.NOFOLLOW_LINKS) ? "res/" + icon.getFileName() : null;
+    }
+
     ObjectNode available(List<AppConfig.Feed> feeds)
     {
         ObjectNode result = JsonFiles.JSON.createObjectNode();
         for (AppConfig.Feed feed : feeds)
         {
-            Path icon = iconPath(feed.url());
-            if (Files.isRegularFile(icon, LinkOption.NOFOLLOW_LINKS))
-                result.put(feed.url(), "res/" + icon.getFileName());
+            String path = relativePath(feed.url());
+            if (path != null)
+                result.put(feed.url(), path);
         }
         return result;
     }
@@ -159,7 +166,7 @@ final class FeedIcons implements AutoCloseable
         if (site != null)
             favicons.add(site.resolve("/favicon.ico"));
         for (URI favicon : favicons)
-            if (attempt.tryCandidate(new IconDiscovery.Candidate(favicon, null, -1, false)))
+            if (attempt.tryCandidate(new IconDiscovery.Candidate(favicon, null, -1, false, false)))
                 return;
         throw new IOException(String.join("; ", attempt.failures));
     }

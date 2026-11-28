@@ -23,6 +23,7 @@ import ar.com.hjg.pngj.chunks.PngChunkTRNS;
 record IconRaster(int width, int height, int[] pixels)
 {
     private static final int ICON_SIZE = 128;
+    private static final int MAX_SVG_BYTES = 4 * 1024 * 1024;
     private record Frame(int offset, int length, int width, int height, boolean png) {}
 
     static IconRaster decode(byte[] bytes) throws IOException
@@ -32,7 +33,21 @@ record IconRaster(int width, int height, int[] pixels)
         if (bytes.length >= 6 && bytes[0] == 0 && bytes[1] == 0
             && (bytes[2] == 1 || bytes[2] == 2) && bytes[3] == 0)
             return readIcon(bytes);
-        throw new IOException("Unsupported favicon format; expected ICO or PNG");
+        byte[] document = bytes.length >= 2 && (bytes[0] & 0xff) == 0x1f && (bytes[1] & 0xff) == 0x8b ? gunzip(bytes) : bytes;
+        if (SvgRenderer.looksLikeSvg(document))
+            return SvgRenderer.render(document, ICON_SIZE);
+        throw new IOException("Unsupported favicon format; expected ICO, PNG, or SVG");
+    }
+
+    private static byte[] gunzip(byte[] bytes) throws IOException
+    {
+        try (var input = new java.util.zip.GZIPInputStream(new ByteArrayInputStream(bytes)))
+        {
+            byte[] result = input.readNBytes(MAX_SVG_BYTES + 1);
+            if (result.length > MAX_SVG_BYTES)
+                throw new IOException("Compressed SVG is too large");
+            return result;
+        }
     }
 
     private static IconRaster readIcon(byte[] bytes) throws IOException

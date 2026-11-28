@@ -13,10 +13,19 @@ webhook endpoints. An embedded Jetty server provides the configuration interface
 Open **http://127.0.0.1:28215/** and enter the supplied password on the sign-in
 page. Use the tabs to add feed URLs and webhook URLs and set polling intervals.
 Feeds added through the interface are named from their RSS/Atom title when available;
-names can be edited, and a failed title lookup does not prevent saving. Choose the
-feeds for each webhook using their names (or URLs for unnamed feeds). Feed icons
-appear beside each feed name and these choices; the application's icon is shown
-until a feed's icon has been imported. Edits remain in place when switching
+changing a feed's URL replaces its name with the new feed's title (keeping the current
+name if the new feed has none). Names can be edited afterwards, and a failed title
+lookup does not prevent saving. Choose the feeds for each webhook by name (or URL for
+unnamed feeds; hover a choice to see its URL). Feed icons appear beside each feed
+name and these choices; the application's icon is shown until a feed's icon has
+been imported.
+
+The **Settings** button opens global settings. **Public URL** is the externally
+reachable address of the admin page, including any reverse-proxy path (for example
+`https://openstatic.org/rsstowebhook/`); **Fetch from browser** fills it in from the
+current page address. When set, webhook payloads include an `iconUrl` for the
+feed's cached icon, and cached icons under `res/` can be fetched without signing in
+so webhook receivers can display them. Edits remain in place when switching
 tabs; **Save configuration** saves both lists. The **Delivery status** tab shows
 fetch errors, known entry counts, and pending delivery failures.
 The **Imported entries** tab lists saved entries (including the initial baseline),
@@ -107,11 +116,14 @@ saved atomically by the web interface:
       "enabled": true,
       "feedUrls": ["https://example.org/feed.xml"]
     }
-  ]
+  ],
+  "publicUrl": "https://openstatic.org/rsstowebhook/"
 }
 ```
 
 URLs must be absolute HTTP(S) URLs without embedded credentials or fragments.
+`publicUrl` is optional, must not include a query string, and is saved with a
+trailing `/`.
 Intervals default to **15 minutes**, with a **60-second minimum** and **24-hour
 maximum**. Omitted `enabled` fields default to `true`. Invalid configurations are
 rejected without replacing the saved configuration. Manual file edits require a
@@ -146,19 +158,24 @@ a new one.
 * Feed icons are fetched in the background. The website named by the feed's
   channel link (and then the feed host's root page) is checked for icons declared
   by `<link rel="icon">`, `apple-touch-icon`, and `msapplication-TileImage` tags,
-  including base64 `data:` icons, and by its web app manifest. The icon closest to
-  at least 128 pixels is preferred; maskable manifest icons are used only after
-  regular ones. If none can be used, `favicon.ico` is tried alongside the feed URL,
+  including `data:` icons, and by its web app manifest. The smallest PNG/ICO icon of
+  at least 128 pixels is preferred, then SVG icons, then smaller icons; maskable
+  manifest icons are used only after regular ones. If none can be used, `favicon.ico` is tried alongside the feed URL,
   at the feed host's root, and at the website's root. At most 8 icon images are
   downloaded per lookup; only the first 512 KiB of a page (stopping after its
   `<head>`) and 256 KiB of a manifest are read.
-* The chosen ICO or PNG frame is converted to a 128×128 PNG in `res/`; images are
-  limited to 2 MiB. ICO bitmap frames support uncompressed and bitfield color
-  formats. SVG, mask, JPEG, GIF, and WebP icons are skipped.
+* The chosen ICO, PNG, or SVG (including gzip-compressed SVGZ) icon is converted to a
+  128×128 PNG in `res/`; images are limited to 2 MiB. ICO bitmap frames support
+  uncompressed and bitfield color formats. SVGs are drawn by a built-in renderer
+  that supports paths, basic shapes, transforms, `<use>`/`<symbol>`, simple CSS
+  class/ID/element selectors, solid colors, linear and radial gradients, strokes,
+  opacity, and clip paths; text, embedded images, filters, masks, patterns, and
+  dashes are ignored. Safari mask icons, JPEG, GIF, and WebP icons are skipped.
   PNG color profiles and compressed text metadata are discarded during conversion.
   Missing or invalid icons do not stop polling or delivery. Failed lookups are
   logged and retried after 24 hours; deleting a cached PNG allows it to be fetched
-  again. Icon files are accessible only to authenticated administrators.
+  again. Icon files are accessible only to authenticated administrators unless a
+  public URL is set in global settings.
 * Entries are queued durably **before** sending. Each endpoint is retried
   independently on network errors or non-2xx responses, with exponential backoff
   from 30 seconds to one hour. Webhook redirects are not followed.
@@ -201,11 +218,14 @@ Each POST has `Content-Type: application/json` and represents one normalized ent
   "updatedAt": null,
   "summary": "<p>A short summary</p>",
   "content": [{"type": "text/html", "value": "<p>Full story</p>"}],
-  "categories": ["news"]
+  "categories": ["news"],
+  "iconUrl": "https://openstatic.org/rsstowebhook/res/1ce44b4dc89ed392c872acc9a61ed843a9fe21a40363e3a1cb4b6bc9b14a2a33.png"
 }
 ```
 
-Missing scalar fields are `null`; content/categories are arrays. Dates are UTC
+`iconUrl` is present only when a public URL is configured and the feed's icon has
+been imported; it is added when each request is sent, so it reflects the current
+setting. Missing scalar fields are `null`; content/categories are arrays. Dates are UTC
 ISO-8601 strings. This is an entry-oriented RSS/Atom normalization, not a
 lossless conversion of every vendor-specific XML extension.
 
@@ -213,7 +233,10 @@ Scripts can authenticate with `POST /login` and `{"password":"..."}`, then send 
 returned `rsswh_session` cookie; `POST /logout` ends the session. The authenticated
 API supports:
 
-* `GET /api/config` and `PUT /api/config` to read/save configuration.
+* `GET /api/config` and `PUT /api/config` to read/save configuration. A saved
+  configuration without `publicUrl` keeps the current public URL.
+* `GET /api/settings` and `PUT /api/settings` with `{"publicUrl":"https://..."}`
+  to read/save global settings; an empty string clears the public URL.
 * `POST /api/feed-title` with `{"url":"<feed URL>"}` to look up a feed's title
   without adding it. It returns `{"title":"..."}` (an empty string if no title);
   fetch or parse failures return HTTP 502. The same feed timeout, size limit, and

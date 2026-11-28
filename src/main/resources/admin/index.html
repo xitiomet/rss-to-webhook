@@ -12,7 +12,7 @@
 <main>
     <header>
         <div><p class="eyebrow">FEED AUTOMATION</p><h1>RSS to Webhook</h1></div>
-        <div class="header-actions"><span class="badge">RSS to Webhook Admin</span><button id="logout" type="button" hidden>Sign out</button></div>
+        <div class="header-actions"><button id="open-settings" class="settings-button" type="button" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.7 7.7 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.7 7.7 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.7 7.7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.7 7.7 0 0 0 1.7-1l2.5 1 2-3.5L19.4 13ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>Settings</button><button id="logout" type="button" hidden>Sign out</button></div>
     </header>
     <p class="intro">Follow your feeds. Send new stories straight to your webhooks.</p>
     <div id="message" role="status" aria-live="polite"></div>
@@ -63,6 +63,19 @@
         <div class="section-heading"><div><h2>Delivery status</h2><p id="pending">Loading status...</p></div><button id="refresh" type="button">Refresh</button></div>
         <div id="status" class="status"></div>
     </section>
+    <dialog id="settings-dialog" aria-labelledby="settings-title">
+        <form id="settings-form" novalidate>
+            <h2 id="settings-title">Global settings</h2>
+            <label for="public-url">Public URL</label>
+            <div class="settings-url">
+                <input id="public-url" type="url" placeholder="https://example.org/rsstowebhook/" aria-describedby="public-url-help">
+                <button id="fetch-public-url" type="button">Fetch from browser</button>
+            </div>
+            <p id="public-url-help" class="hint">The public address of this admin page, including any reverse-proxy path. When set, webhook payloads include an <code>iconUrl</code> for the feed's icon, and cached feed icons can be loaded without signing in. Leave blank to disable.</p>
+            <p id="settings-message" role="status" aria-live="polite"></p>
+            <div class="dialog-actions"><button id="cancel-settings" type="button">Cancel</button><button class="primary" type="submit">Save settings</button></div>
+        </form>
+    </dialog>
     <footer>Polling defaults to 15 minutes. Failed deliveries retry automatically. <a href="pngj-license.txt">Third-party license</a></footer>
 </main>
 </body>

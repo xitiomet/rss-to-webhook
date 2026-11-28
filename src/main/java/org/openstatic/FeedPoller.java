@@ -255,12 +255,13 @@ final class FeedPoller implements AutoCloseable
             long started = System.nanoTime();
             Integer statusCode = null;
             String error = null;
+            JsonNode body = outgoing(delivery.get("payload"), config, feedUrl);
             try
             {
                 Request request = client.newRequest(delivery.get("webhookUrl").asText())
                     .method("POST").followRedirects(false).timeout(30, TimeUnit.SECONDS)
                     .headers(headers -> headers.put("X-RSS-Delivery-ID", delivery.get("deliveryId").asText()))
-                    .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(delivery.get("payload"))));
+                    .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(body)));
                 ContentResponse response = send(request, 64 * 1024);
                 statusCode = response.getStatus();
                 if (response.getStatus() < 200 || response.getStatus() >= 300)
@@ -284,7 +285,7 @@ final class FeedPoller implements AutoCloseable
                 System.err.println("Webhook delivery failed (" + delivery.get("webhookUrl").asText() + "): " + error);
             }
             record(delivery.get("feedUrl").asText(), delivery.get("webhookUrl").asText(),
-                delivery.get("deliveryId").asText(), delivery.get("payload"), false,
+                delivery.get("deliveryId").asText(), body, false,
                 success ? delivery.get("attempts").asInt() + 1 : delivery.get("attempts").asInt(),
                 statusCode, error, startedAt, started);
             if (success)
@@ -372,6 +373,17 @@ final class FeedPoller implements AutoCloseable
         return result;
     }
 
+    /** Adds iconUrl to a webhook body when a public URL is configured and the feed's icon has been imported. */
+    private JsonNode outgoing(JsonNode payload, AppConfig config, String feedUrl)
+    {
+        String icon = config.publicUrl().isEmpty() ? null : icons.relativePath(feedUrl);
+        if (icon == null || !payload.isObject())
+            return payload;
+        ObjectNode body = ((ObjectNode) payload).deepCopy();
+        body.put("iconUrl", config.publicUrl() + icon);
+        return body;
+    }
+
     ObjectNode testSend(String entryId, String webhookUrl) throws Exception
     {
         if (configs.get().webhooks().stream().noneMatch(webhook -> webhook.url().equals(webhookUrl)))
@@ -379,6 +391,7 @@ final class FeedPoller implements AutoCloseable
         ObjectNode imported = history.stream().filter(entry -> entry.get("id").asText().equals(entryId))
             .findFirst().orElseThrow(() -> new IllegalArgumentException("Imported entry not found"));
         String deliveryId = "test-" + UUID.randomUUID();
+        JsonNode body = outgoing(imported.get("payload"), configs.get(), imported.get("feedUrl").asText());
         long startedAt = clock.millis();
         long started = System.nanoTime();
         Integer statusCode = null;
@@ -387,17 +400,17 @@ final class FeedPoller implements AutoCloseable
             Request request = client.newRequest(webhookUrl).method("POST").followRedirects(false)
                 .timeout(30, TimeUnit.SECONDS)
                 .headers(headers -> headers.put("X-RSS-Delivery-ID", deliveryId).put("X-RSS-Test", "true"))
-                .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(imported.get("payload"))));
+                .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(body)));
             ContentResponse response = send(request, 64 * 1024);
             statusCode = response.getStatus();
             if (response.getStatus() < 200 || response.getStatus() >= 300)
                 throw new IOException("Test webhook returned HTTP " + response.getStatus());
-            record(imported.get("feedUrl").asText(), webhookUrl, deliveryId, imported.get("payload"), true, 1,
+            record(imported.get("feedUrl").asText(), webhookUrl, deliveryId, body, true, 1,
                 statusCode, null, startedAt, started);
         }
         catch (Exception e)
         {
-            record(imported.get("feedUrl").asText(), webhookUrl, deliveryId, imported.get("payload"), true, 1,
+            record(imported.get("feedUrl").asText(), webhookUrl, deliveryId, body, true, 1,
                 statusCode, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), startedAt, started);
             throw e;
         }

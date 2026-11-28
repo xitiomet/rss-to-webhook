@@ -10,7 +10,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
-record AppConfig(List<Feed> feeds, List<Webhook> webhooks)
+/** {@code publicUrl} is the externally reachable admin URL ending in "/", or "" when unset. */
+record AppConfig(List<Feed> feeds, List<Webhook> webhooks, String publicUrl)
 {
     static final int DEFAULT_INTERVAL = 900;
     record Feed(String url, String name, int intervalSeconds, boolean enabled)
@@ -44,6 +45,17 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks)
     {
         feeds = List.copyOf(feeds);
         webhooks = List.copyOf(webhooks);
+        publicUrl = publicUrl == null ? "" : publicUrl;
+    }
+
+    AppConfig(List<Feed> feeds, List<Webhook> webhooks)
+    {
+        this(feeds, webhooks, "");
+    }
+
+    AppConfig withPublicUrl(String url)
+    {
+        return new AppConfig(feeds, webhooks, url);
     }
 
     static AppConfig empty()
@@ -54,7 +66,7 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks)
     static AppConfig parse(JsonNode root)
     {
         requireObject(root, "Configuration");
-        rejectUnknown(root, Set.of("feeds", "webhooks"));
+        rejectUnknown(root, Set.of("feeds", "webhooks", "publicUrl"));
         List<Feed> feeds = new ArrayList<>();
         Set<String> feedUrls = new HashSet<>();
         for (JsonNode feed : array(root, "feeds"))
@@ -86,12 +98,29 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks)
                 throw new IllegalArgumentException("Duplicate webhook URL: " + url);
             webhooks.add(new Webhook(url, enabled(webhook), selectedFeeds(webhook, feedUrls)));
         }
-        return new AppConfig(feeds, webhooks);
+        JsonNode publicUrl = root.get("publicUrl");
+        if (publicUrl != null && !publicUrl.isTextual())
+            throw new IllegalArgumentException("publicUrl must be a string");
+        return new AppConfig(feeds, webhooks, publicUrl == null ? "" : validatePublicUrl(publicUrl.textValue()));
+    }
+
+    /** Validates a public mount URL and normalizes it to end with "/"; blank clears it. */
+    static String validatePublicUrl(String value)
+    {
+        String url = value.trim();
+        if (url.isEmpty())
+            return "";
+        validateUrl(url);
+        if (URI.create(url).getRawQuery() != null)
+            throw new IllegalArgumentException("Public URL must not include a query string: " + url);
+        return url.endsWith("/") ? url : url + "/";
     }
 
     ObjectNode toJson()
     {
         ObjectNode root = JsonFiles.JSON.createObjectNode();
+        if (!publicUrl.isEmpty())
+            root.put("publicUrl", publicUrl);
         ArrayNode feedNodes = root.putArray("feeds");
         for (Feed feed : feeds)
             feedNodes.addObject().put("url", feed.url()).put("name", feed.name()).put("intervalSeconds", feed.intervalSeconds())

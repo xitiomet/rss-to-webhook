@@ -16,12 +16,11 @@ final class IconDiscovery
     static final int TARGET_SIZE = 128;
     private static final int UNKNOWN = -1;
     private static final Set<String> DECODABLE_TYPES = Set.of("image/png", "image/x-icon",
-        "image/vnd.microsoft.icon", "image/ico", "image/icon");
-    private static final List<String> UNSUPPORTED_EXTENSIONS = List.of(".svg", ".svgz", ".jpg", ".jpeg",
-        ".gif", ".webp", ".avif", ".bmp");
+        "image/vnd.microsoft.icon", "image/ico", "image/icon", "image/svg+xml");
+    private static final List<String> UNSUPPORTED_EXTENSIONS = List.of(".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp");
 
     /** A declared icon; {@code data} is set for inline data: URIs instead of {@code uri}. */
-    record Candidate(URI uri, byte[] data, int size, boolean maskable) {}
+    record Candidate(URI uri, byte[] data, int size, boolean maskable, boolean vector) {}
 
     record Page(List<Candidate> icons, URI manifest) {}
 
@@ -89,7 +88,10 @@ final class IconDiscovery
         return icons;
     }
 
-    /** Orders candidates: smallest at least 128px, then unknown sizes, then the largest smaller icons; maskable last within each. */
+    /**
+     * Orders candidates: the smallest raster icon of at least 128px, then SVG icons, then unknown sizes, then the
+     * largest smaller icons; maskable icons come last within each group.
+     */
     static List<Candidate> rank(List<Candidate> candidates)
     {
         List<Candidate> ranked = new ArrayList<>(candidates);
@@ -101,7 +103,9 @@ final class IconDiscovery
 
     private static int sizeGroup(Candidate candidate)
     {
-        return candidate.size() >= TARGET_SIZE ? 0 : candidate.size() == UNKNOWN ? 1 : 2;
+        if (candidate.vector())
+            return 1;
+        return candidate.size() >= TARGET_SIZE ? 0 : candidate.size() == UNKNOWN ? 2 : 3;
     }
 
     private static void add(List<Candidate> icons, URI base, String href, String type, int size, boolean maskable)
@@ -111,11 +115,12 @@ final class IconDiscovery
         {
             byte[] data = dataUri(value);
             if (data != null)
-                icons.add(new Candidate(null, data, size, maskable));
+                icons.add(new Candidate(null, data, size, maskable,
+                    value.toLowerCase(Locale.ROOT).startsWith("data:image/svg+xml")));
             return;
         }
-        if (type != null && !type.isBlank()
-            && !DECODABLE_TYPES.contains(type.toLowerCase(Locale.ROOT).split(";")[0].trim()))
+        String mediaType = type == null ? "" : type.toLowerCase(Locale.ROOT).split(";")[0].trim();
+        if (!mediaType.isEmpty() && !DECODABLE_TYPES.contains(mediaType))
             return;
         URI uri = httpUri(resolve(base, value));
         if (uri == null)
@@ -123,7 +128,8 @@ final class IconDiscovery
         String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
         if (UNSUPPORTED_EXTENSIONS.stream().anyMatch(path::endsWith))
             return;
-        icons.add(new Candidate(uri, null, size, maskable));
+        icons.add(new Candidate(uri, null, size, maskable,
+            mediaType.equals("image/svg+xml") || path.endsWith(".svg") || path.endsWith(".svgz")));
     }
 
     private static byte[] dataUri(String value)
@@ -133,8 +139,11 @@ final class IconDiscovery
             return null;
         String header = value.substring(5, comma).toLowerCase(Locale.ROOT);
         String[] parts = header.split(";");
-        if (!List.of(parts).contains("base64") || !DECODABLE_TYPES.contains(parts[0].trim()))
+        String mediaType = parts[0].trim();
+        if (!DECODABLE_TYPES.contains(mediaType))
             return null;
+        if (!List.of(parts).contains("base64"))
+            return mediaType.equals("image/svg+xml") ? percentDecode(value.substring(comma + 1)) : null;
         String encoded = value.substring(comma + 1).replaceAll("\\s+", "");
         // Base64 expands by 4/3; reject inline images larger than the download limit.
         if (encoded.length() > FeedIcons.MAX_ICON_BYTES / 3 * 4 + 4)
@@ -147,6 +156,33 @@ final class IconDiscovery
         {
             return null;
         }
+    }
+
+    private static byte[] percentDecode(String text)
+    {
+        if (text.length() > FeedIcons.MAX_ICON_BYTES)
+            return null;
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(text.length());
+        for (int i = 0; i < text.length(); i++)
+        {
+            char c = text.charAt(i);
+            if (c == '%' && i + 2 < text.length())
+            {
+                try
+                {
+                    bytes.write(Integer.parseInt(text.substring(i + 1, i + 3), 16));
+                    i += 2;
+                    continue;
+                }
+                catch (NumberFormatException e)
+                {
+                    // Keep a literal percent sign.
+                }
+            }
+            byte[] encoded = String.valueOf(c).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            bytes.write(encoded, 0, encoded.length);
+        }
+        return bytes.toByteArray();
     }
 
     static int largestSize(String sizes)

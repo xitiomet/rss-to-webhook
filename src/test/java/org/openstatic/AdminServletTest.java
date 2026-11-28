@@ -277,7 +277,7 @@ class AdminServletTest
     }
 
     @Test
-    void cachedFeedIconsAreExposedOnlyToAuthenticatedUsers() throws Exception
+    void cachedFeedIconsArePrivateUntilAPublicUrlIsSet() throws Exception
     {
         ConfigStore config = new ConfigStore(directory.resolve("icon-api.json"));
         String feedUrl = "https://example.org/feed";
@@ -312,6 +312,32 @@ class AdminServletTest
                 for (String bad : new String[] { "/res/not-a-hash.png", "/res/" + "0".repeat(64) + ".png" })
                     assertEquals(404, client.send(HttpRequest.newBuilder(URI.create(base + bad)).header("Cookie", auth).build(),
                         HttpResponse.BodyHandlers.ofString()).statusCode());
+
+                assertEquals("", JsonFiles.JSON.readTree(client.send(HttpRequest.newBuilder(URI.create(base + "/api/settings"))
+                    .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString()).body()).get("publicUrl").asText());
+                for (String invalid : new String[] { "{\"publicUrl\":\"ftp://example.org/\"}", "{\"publicUrl\":\"https://example.org/?a=b\"}",
+                    "{\"publicUrl\":5}", "{\"publicUrl\":\"\",\"x\":1}" })
+                    assertEquals(400, putSettings(client, base, auth, invalid, base).statusCode(), invalid);
+                assertEquals(403, putSettings(client, base, auth, "{\"publicUrl\":\"\"}", "http://other.example").statusCode());
+                HttpResponse<String> saved = putSettings(client, base, auth, "{\"publicUrl\":\" https://example.org/rsstowebhook \"}", base);
+                assertEquals(200, saved.statusCode(), saved.body());
+                assertEquals("https://example.org/rsstowebhook/", JsonFiles.JSON.readTree(saved.body()).get("publicUrl").asText());
+                assertEquals(200, put(client, base, auth, "{\"feeds\":[{\"url\":\"" + feedUrl + "\",\"name\":\"News\"}],\"webhooks\":[]}",
+                    base, "application/json").statusCode());
+                assertEquals("https://example.org/rsstowebhook/", config.get().publicUrl(), "Saving feeds must keep the public URL");
+                HttpResponse<byte[]> publicIcon = client.send(HttpRequest.newBuilder(URI.create(base + path)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(200, publicIcon.statusCode(), "Icons are public once a public URL is set");
+                assertArrayEquals(image, publicIcon.body());
+                assertTrue(publicIcon.headers().firstValue("Cache-Control").orElseThrow().contains("public"));
+                for (String traversal : new String[] { "/res/../icon-api.json", "/res/..%2Ficon-api.json" })
+                    assertNotEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + traversal)).build(),
+                        HttpResponse.BodyHandlers.ofString()).statusCode(), traversal);
+                assertEquals(401, client.send(HttpRequest.newBuilder(URI.create(base + "/api/status")).build(),
+                    HttpResponse.BodyHandlers.ofString()).statusCode());
+                assertEquals(200, putSettings(client, base, auth, "{\"publicUrl\":\"\"}", base).statusCode());
+                assertEquals(401, client.send(HttpRequest.newBuilder(URI.create(base + path)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray()).statusCode(), "Clearing the public URL makes icons private again");
             }
             finally
             {
@@ -369,6 +395,14 @@ class AdminServletTest
         return client.send(HttpRequest.newBuilder(URI.create(base + "/api/feed-title"))
             .header("Cookie", auth).header("Origin", origin).header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpResponse<String> putSettings(HttpClient client, String base, String auth, String body, String origin)
+        throws Exception
+    {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/settings"))
+            .header("Cookie", auth).header("Origin", origin).header("Content-Type", "application/json")
+            .PUT(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static HttpResponse<String> put(HttpClient client, String base, String auth, String body,
