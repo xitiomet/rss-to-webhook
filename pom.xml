@@ -16,6 +16,8 @@
     <!-- Debian architecture of the build machine; Java's os.arch matches Debian for amd64, riscv64, and s390x.
          The deb-arch-* profiles below map the names that differ. -->
     <debArch>${os.arch}</debArch>
+    <!-- Use the shared GraalVM reachability metadata repository; see the graalvm-without-metadata-schema profile. -->
+    <nativeMetadataRepository>true</nativeMetadataRepository>
   </properties>
   <dependencies>
     <dependency>
@@ -248,6 +250,19 @@
         <debArch>amd64</debArch>
       </properties>
     </profile>
+    <!-- native-maven-plugin refuses to use the shared metadata repository with a GraalVM that lacks this schema
+         file (seen with an arm64 install). Fall back to the project's own reachability metadata instead. -->
+    <profile>
+      <id>graalvm-without-metadata-schema</id>
+      <activation>
+        <file>
+          <missing>${java.home}/lib/svm/schemas/reachability-metadata-schema.json</missing>
+        </file>
+      </activation>
+      <properties>
+        <nativeMetadataRepository>false</nativeMetadataRepository>
+      </properties>
+    </profile>
     <profile>
       <id>linux-build</id>
       <activation>
@@ -276,6 +291,9 @@
               <!-- build from target/classes + dependency jars, not the shaded jar, so GraalVM jars are not duplicated -->
               <classesDirectory>${project.build.outputDirectory}</classesDirectory>
               <mainClass>${mainClass}</mainClass>
+              <metadataRepository>
+                <enabled>${nativeMetadataRepository}</enabled>
+              </metadataRepository>
               <buildArgs>
                 <buildArg>--no-fallback</buildArg>
                 <buildArg>--enable-url-protocols=http,https</buildArg>
@@ -409,6 +427,9 @@
               <!-- build from target/classes + dependency jars, not the shaded jar, so GraalVM jars are not duplicated -->
               <classesDirectory>${project.build.outputDirectory}</classesDirectory>
               <mainClass>${mainClass}</mainClass>
+              <metadataRepository>
+                <enabled>${nativeMetadataRepository}</enabled>
+              </metadataRepository>
               <buildArgs>
                 <buildArg>--no-fallback</buildArg>
                 <buildArg>--enable-url-protocols=http,https</buildArg>
@@ -480,6 +501,9 @@
               <!-- build from target/classes + dependency jars, not the shaded jar, so GraalVM jars are not duplicated -->
               <classesDirectory>${project.build.outputDirectory}</classesDirectory>
               <mainClass>${mainClass}</mainClass>
+              <metadataRepository>
+                <enabled>${nativeMetadataRepository}</enabled>
+              </metadataRepository>
               <buildArgs>
                 <buildArg>--no-fallback</buildArg>
                 <buildArg>--enable-url-protocols=http,https</buildArg>
