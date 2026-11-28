@@ -139,6 +139,40 @@ class FeedPollerTest
     }
 
     @Test
+    void importedEntriesAcrossFeedsAreNewestFirstByEntryDate() throws Exception
+    {
+        try (Fixtures fixtures = new Fixtures())
+        {
+            fixtures.server.createContext("/a", exchange -> Fixtures.respond(exchange, 200,
+                "<rss version=\"2.0\"><channel><title>A</title><link>" + fixtures.url("/") + "</link><description>A</description>"
+                    + "<item><guid>a-mar</guid><title>A March</title><pubDate>Sun, 01 Mar 2026 00:00:00 GMT</pubDate></item>"
+                    + "<item><guid>a-dec</guid><title>A December</title><pubDate>Mon, 15 Dec 2025 00:00:00 GMT</pubDate></item>"
+                    + "<item><guid>a-undated</guid><title>A undated</title></item></channel></rss>"));
+            fixtures.server.createContext("/b", exchange -> Fixtures.respond(exchange, 200,
+                "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>B</title><id>urn:b</id><updated>2026-04-01T00:00:00Z</updated>"
+                    + "<entry><id>b-apr</id><title>B April</title><updated>2026-04-01T00:00:00Z</updated></entry>"
+                    + "<entry><id>b-feb</id><title>B February</title><published>2026-02-01T00:00:00Z</published>"
+                    + "<updated>2026-05-01T00:00:00Z</updated></entry></feed>"));
+            ConfigStore config = new ConfigStore(directory.resolve("order.json"));
+            config.save(new AppConfig(List.of(new AppConfig.Feed(fixtures.url("/a"), 60, true)), List.of()));
+            TestClock clock = new TestClock();
+            try (FeedPoller poller = new FeedPoller(config, clock))
+            {
+                poller.tick();
+                clock.advance(60);
+                // Feed B is imported later, but its entries must still interleave by date.
+                config.save(new AppConfig(List.of(new AppConfig.Feed(fixtures.url("/a"), 60, true),
+                    new AppConfig.Feed(fixtures.url("/b"), 60, true)), List.of()));
+                poller.tick();
+                List<String> titles = new ArrayList<>();
+                poller.entries(0, 20, null).get("entries").forEach(entry -> titles.add(entry.get("payload").get("title").asText()));
+                assertEquals(List.of("B April", "A March", "B February", "A undated", "A December"), titles.subList(0, 5),
+                    "Published date wins over updated; undated entries use their import time");
+            }
+        }
+    }
+
+    @Test
     void webhookBodiesIncludeIconUrlOnlyWithPublicUrlAndIcon() throws Exception
     {
         try (Fixtures fixtures = new Fixtures())

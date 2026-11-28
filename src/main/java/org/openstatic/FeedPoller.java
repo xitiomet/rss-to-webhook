@@ -495,6 +495,27 @@ final class FeedPoller implements AutoCloseable
         }
     }
 
+    /** The entry's published date, else its updated date, else when it was imported (epoch millis). */
+    private static long entryTime(ObjectNode entry)
+    {
+        for (String field : List.of("publishedAt", "updatedAt"))
+        {
+            JsonNode value = entry.path("payload").path(field);
+            if (value.isTextual())
+            {
+                try
+                {
+                    return java.time.Instant.parse(value.asText()).toEpochMilli();
+                }
+                catch (java.time.format.DateTimeParseException e)
+                {
+                    // Try the next date.
+                }
+            }
+        }
+        return entry.get("importedAt").asLong();
+    }
+
     private void publishStatus(String error)
     {
         List<ObjectNode> imported = new ArrayList<>();
@@ -513,8 +534,8 @@ final class FeedPoller implements AutoCloseable
                 imported.add(item);
             });
         });
-        imported.sort(Comparator.<ObjectNode>comparingLong(entry -> entry.get("importedAt").asLong())
-            .thenComparing(entry -> entry.path("payload").path("publishedAt").asText(""))
+        imported.sort(Comparator.<ObjectNode>comparingLong(FeedPoller::entryTime)
+            .thenComparingLong(entry -> entry.get("importedAt").asLong())
             .thenComparing(entry -> entry.get("id").asText()).reversed());
         history = List.copyOf(imported);
         view.put("pendingCount", state.get("pending").size());

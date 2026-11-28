@@ -71,7 +71,7 @@ function input(labelText, type, value, className) {
     return label;
 }
 
-function addRow(container, item, isFeed) {
+function addRow(container, item, isFeed, prepend = false) {
     const row = document.createElement('div');
     row.className = isFeed ? 'row feed-row' : 'row webhook-row';
     if (isFeed) {
@@ -147,8 +147,10 @@ function addRow(container, item, isFeed) {
         selection.className = 'feed-selection';
         row.append(selection);
     }
-    container.append(row);
+    if (prepend) container.prepend(row);
+    else container.append(row);
     updateFeedChoices();
+    return row;
 }
 
 function titleMessage(row, text, error = false) {
@@ -595,7 +597,7 @@ document.getElementById('next-entries').addEventListener('click', () => {
     entryOffset += entryLimit;
     refreshEntries();
 });
-document.getElementById('add-feed').addEventListener('click', () => addRow(feeds, {}, true));
+document.getElementById('add-feed').addEventListener('click', () => addRow(feeds, {}, true, true).querySelector('.url').focus());
 document.getElementById('add-webhook').addEventListener('click', () => addRow(webhooks, {}, false));
 document.getElementById('refresh').addEventListener('click', refreshStatus);
 function focusInvalidField() {

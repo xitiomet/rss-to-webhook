@@ -11,7 +11,8 @@ webhook endpoints. An embedded Jetty server provides the configuration interface
 ```
 
 Open **http://127.0.0.1:28215/** and enter the supplied password on the sign-in
-page. Use the tabs to add feed URLs and webhook URLs and set polling intervals.
+page. Use the tabs to add feed URLs and webhook URLs and set polling intervals;
+**+ Add feed** inserts a new feed at the top of the list and focuses its URL field.
 Feeds added through the interface are named from their RSS/Atom title when available;
 changing a feed's URL replaces its name with the new feed's title (keeping the current
 name if the new feed has none). Names can be edited afterwards, and a failed title
@@ -28,8 +29,9 @@ feed's cached icon, and cached icons under `res/` can be fetched without signing
 so webhook receivers can display them. Edits remain in place when switching
 tabs; **Save configuration** saves both lists. The **Delivery status** tab shows
 fetch errors, known entry counts, and pending delivery failures.
-The **Imported entries** tab lists saved entries (including the initial baseline),
-with feed filtering, pagination, and expandable JSON payloads. Select a configured
+The **Imported entries** tab lists saved entries (including the initial baseline)
+newest first by publication date (or updated date, or import time for undated
+entries), with feed filtering, pagination, and expandable JSON payloads. Select a configured
 **Test endpoint** and use an entry's **Test send** button to send it immediately.
 Disabled endpoints can be tested before enabling automatic delivery.
 The **Webhook logs** tab lists every triggered webhook (automatic deliveries,
@@ -245,6 +247,7 @@ API supports:
   relative resource paths for cached icons.
 * `GET /api/entries?offset=0&limit=20&feedUrl=...` for imported entries. The optional
   `feedUrl` filter is an exact match; limit defaults to 50 and is capped at 100.
+  Entries are ordered newest first by `publishedAt`, then `updatedAt`, then import time.
   Responses contain `entries`, `total`, `offset`, and `limit`; each entry contains
   its browser `id`, `feedUrl`, `importedAt` (epoch milliseconds), and `payload`.
 * `POST /api/test-send` with `{"entryId":"<browser id>","webhookUrl":"<configured URL>"}`
