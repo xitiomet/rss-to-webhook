@@ -77,7 +77,17 @@ function addRow(container, item, isFeed) {
     if (isFeed) {
         const name = input('Feed name', 'text', item.name || '', 'feed-name');
         name.className = 'name-field';
-        name.querySelector('input').placeholder = 'Optional';
+        const nameInput = name.querySelector('input');
+        nameInput.placeholder = 'Optional';
+        const nameControl = document.createElement('span');
+        nameControl.className = 'name-control';
+        const icon = document.createElement('img');
+        icon.className = 'feed-row-icon';
+        icon.alt = '';
+        icon.width = 40;
+        icon.height = 40;
+        nameControl.append(icon, nameInput);
+        name.append(nameControl);
         row.append(name);
     }
     const url = input(isFeed ? 'Feed URL' : 'Webhook URL', 'url', item.url || '', 'url');
@@ -129,6 +139,8 @@ function addRow(container, item, isFeed) {
             }
         });
         address.addEventListener('change', () => { lookupFeedTitle(row); });
+        address.addEventListener('input', () => updateFeedRowIcon(row));
+        updateFeedRowIcon(row);
     } else {
         const selected = new Set(Array.from(feeds.children).filter(feed =>
             item.feedUrls?.includes(feed.querySelector('.url').value.trim())));
@@ -281,9 +293,17 @@ function updateFeedIcon(label, url) {
     }
 }
 
+// Shows the cached feed icon, or the application's own icon until one has been imported.
+function updateFeedRowIcon(row) {
+    const icon = row.querySelector('.feed-row-icon');
+    const source = feedIcons[row.querySelector('.url').value.trim()] || 'favicon.ico';
+    if (icon.getAttribute('src') !== source) icon.src = source;
+}
+
 function refreshFeedIcons(icons) {
     feedIcons = icons;
     const rows = Array.from(feeds.children);
+    rows.forEach(updateFeedRowIcon);
     for (const webhook of webhooks.children) {
         webhook.querySelectorAll('.feed-choices label').forEach((label, index) => {
             if (rows[index]) updateFeedIcon(label, rows[index].querySelector('.url').value.trim());

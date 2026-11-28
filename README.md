@@ -15,7 +15,8 @@ page. Use the tabs to add feed URLs and webhook URLs and set polling intervals.
 Feeds added through the interface are named from their RSS/Atom title when available;
 names can be edited, and a failed title lookup does not prevent saving. Choose the
 feeds for each webhook using their names (or URLs for unnamed feeds). Feed icons
-appear beside these choices when available. Edits remain in place when switching
+appear beside each feed name and these choices; the application's icon is shown
+until a feed's icon has been imported. Edits remain in place when switching
 tabs; **Save configuration** saves both lists. The **Delivery status** tab shows
 fetch errors, known entry counts, and pending delivery failures.
 The **Imported entries** tab lists saved entries (including the initial baseline),
@@ -142,11 +143,18 @@ a new one.
 * Requests have a 10-second connection timeout and 30-second total timeout.
   Feed responses are limited to 5 MiB; webhook responses to 64 KiB. XML DTDs and
   external entities are disabled. HTML content is preserved as **strings**, not rendered.
-* Feed icons are fetched in the background, first from `favicon.ico` alongside
-  the feed URL and then from the domain root if needed. The best available icon
-  frame from an ICO or PNG is converted to a 128×128 PNG in `res/`; images are
+* Feed icons are fetched in the background. The website named by the feed's
+  channel link (and then the feed host's root page) is checked for icons declared
+  by `<link rel="icon">`, `apple-touch-icon`, and `msapplication-TileImage` tags,
+  including base64 `data:` icons, and by its web app manifest. The icon closest to
+  at least 128 pixels is preferred; maskable manifest icons are used only after
+  regular ones. If none can be used, `favicon.ico` is tried alongside the feed URL,
+  at the feed host's root, and at the website's root. At most 8 icon images are
+  downloaded per lookup; only the first 512 KiB of a page (stopping after its
+  `<head>`) and 256 KiB of a manifest are read.
+* The chosen ICO or PNG frame is converted to a 128×128 PNG in `res/`; images are
   limited to 2 MiB. ICO bitmap frames support uncompressed and bitfield color
-  formats; other favicon formats are skipped.
+  formats. SVG, mask, JPEG, GIF, and WebP icons are skipped.
   PNG color profiles and compressed text metadata are discarded during conversion.
   Missing or invalid icons do not stop polling or delivery. Failed lookups are
   logged and retried after 24 hours; deleting a cached PNG allows it to be fetched

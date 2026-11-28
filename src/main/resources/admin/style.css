@@ -25,7 +25,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .rows:empty::after { content: "Nothing configured yet. Use the Add button to get started."; display: block; padding: 18px; text-align: center; background: #f8fafc; color: #667085; border-radius: 8px; font-size: .9rem; }
 .row { display: flex; gap: 14px; align-items: end; border-top: 1px solid #eaecf0; padding: 18px 0 4px; margin-top: 14px; }
 label { display: flex; flex-direction: column; gap: 7px; font-size: .8rem; font-weight: 600; }
-.name-field { flex: 1 1 160px; min-width: 120px; }
+.name-field { flex: 1 1 210px; min-width: 170px; }
+.name-control { display: flex; align-items: center; gap: 10px; }
+.feed-row-icon { flex: 0 0 40px; width: 40px; height: 40px; object-fit: contain; border-radius: 8px; }
 .url-field { flex: 1; min-width: 100px; }
 .feed-row { flex-wrap: wrap; }
 .feed-row .url-field { flex: 2 1 220px; }

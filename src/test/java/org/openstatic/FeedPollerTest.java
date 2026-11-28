@@ -7,6 +7,7 @@ import java.awt.image.IndexColorModel;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -87,7 +88,7 @@ class FeedPollerTest
                     entries += "<item><guid>story-" + i + "</guid><title>Story " + i
                         + "</title><link>https://example.org/" + i + "</link><description><![CDATA[<p>News &amp; updates</p>]]>"
                         + "</description><pubDate>Thu, 01 Jan 2026 00:00:00 GMT</pubDate></item>";
-                respond(exchange, 200, "<rss version=\"2.0\"><channel><title>News</title><link>https://example.org</link>"
+                respond(exchange, 200, "<rss version=\"2.0\"><channel><title>News</title><link>" + url("/") + "</link>"
                     + "<description>News feed</description>" + entries + "</channel></rss>");
             });
             server.createContext("/good", exchange -> {
@@ -726,6 +727,109 @@ class FeedPollerTest
     }
 
     @Test
+    void htmlAndManifestIconsAreDiscoveredAndRanked() throws Exception
+    {
+        byte[] touch = solidPng(180, 0xffff0000);
+        byte[] manifestIcon = solidPng(192, 0xff00ff00);
+        try (Fixtures fixtures = new Fixtures())
+        {
+            List<String> requests = new CopyOnWriteArrayList<>();
+            fixtures.server.createContext("/", exchange -> {
+                String path = exchange.getRequestURI().getPath();
+                requests.add(exchange.getRequestURI().toString());
+                switch (path)
+                {
+                    case "/site-feed" -> Fixtures.respond(exchange, 200, "<rss version=\"2.0\"><channel><title>Blog</title><link>"
+                        + fixtures.url("/blog") + "</link><description>Blog</description></channel></rss>");
+                    case "/blog" -> {
+                        exchange.getResponseHeaders().set("Location", "/blog/home/");
+                        Fixtures.respond(exchange, 302, "");
+                    }
+                    case "/blog/home/" -> {
+                        exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+                        Fixtures.respond(exchange, 200, """
+                            <!doctype html><HTML><head>
+                            <!-- <link rel="icon" sizes="128x128" href="/commented.png"> -->
+                            <script>var x = '<link rel="icon" sizes="128x128" href="/script.png">';</script>
+                            <base href="assets/">
+                            <link rel="icon" type="image/svg+xml" href="icon.svg">
+                            <link rel="mask-icon" href="mask.png">
+                            <link rel="icon" sizes="16x16" href="small.png">
+                            <LINK REL=apple-touch-icon HREF="touch.png?v=1&amp;x=2">
+                            <link rel="manifest" href="/blog/site.webmanifest">
+                            </head><body><link rel="icon" sizes="128x128" href="/body.png"></body></HTML>
+                            """);
+                    }
+                    case "/blog/site.webmanifest" -> Fixtures.respond(exchange, 200, """
+                        {"icons":[{"src":"m-mask.png","sizes":"144x144","type":"image/png","purpose":"maskable"},
+                                  {"src":"m-192.png","sizes":"192x192","type":"image/png"},
+                                  {"src":"m-mono.png","sizes":"128x128","purpose":"monochrome"}]}
+                        """);
+                    case "/blog/home/assets/touch.png" -> Fixtures.respondBytes(exchange, 404, new byte[0]);
+                    case "/blog/m-192.png" -> Fixtures.respondBytes(exchange, 200, manifestIcon);
+                    default -> Fixtures.respondBytes(exchange, path.endsWith(".png") ? 200 : 404, touch);
+                }
+            });
+            String feed = fixtures.url("/site-feed");
+            ConfigStore config = new ConfigStore(directory.resolve("discovery.json"));
+            config.save(new AppConfig(List.of(new AppConfig.Feed(feed, "Blog", 60, true)), List.of()));
+            try (FeedPoller poller = new FeedPoller(config, new TestClock()))
+            {
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                do
+                {
+                    poller.tick();
+                    if (poller.status().get("feedIcons").size() == 1)
+                        break;
+                    Thread.sleep(25);
+                }
+                while (System.nanoTime() < deadline);
+                JsonNode icons = poller.status().get("feedIcons");
+                assertEquals(1, icons.size(), requests.toString());
+                BufferedImage icon = ImageIO.read(config.resourceDirectory().resolve(icons.get(feed).asText().substring(4)).toFile());
+                assertEquals(0xff00ff00, icon.getRGB(64, 64), "The 192px manifest icon follows the missing 180px touch icon");
+            }
+            assertTrue(requests.contains("/blog/home/assets/touch.png?v=1&x=2"), requests.toString());
+            for (String unused : List.of("/commented.png", "/script.png", "/body.png", "/blog/home/assets/icon.svg",
+                "/blog/home/assets/mask.png", "/blog/home/assets/small.png", "/blog/m-mask.png", "/blog/m-mono.png", "/favicon.ico"))
+                assertFalse(requests.stream().anyMatch(request -> request.startsWith(unused)), unused + " " + requests);
+        }
+    }
+
+    @Test
+    void htmlParsingHandlesDataUrisEntitiesAndTileImages() throws Exception
+    {
+        byte[] png = solidPng(4, 0xff0000ff);
+        URI page = URI.create("https://example.org/news/index.html");
+        IconDiscovery.Page parsed = IconDiscovery.fromHtml(page, "<head><meta name=msapplication-TileImage content=/tile.png>"
+            + "<link rel='shortcut icon' href='data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(png) + "'>"
+            + "<link rel=icon href=\"data:image/svg+xml;base64,PHN2Zy8+\">"
+            + "<link rel=\"icon\" sizes=\"32x32 64x64\" href=\"../img/fav&#x69;con.png\">"
+            + "<link rel=\"icon\" type=\"image/webp\" href=\"/icon.webp-endpoint\">"
+            + "<link rel=\"icon\" href=\"ftp://example.org/icon.png\"></head>");
+        List<IconDiscovery.Candidate> icons = parsed.icons();
+        assertEquals(3, icons.size(), icons.toString());
+        assertEquals(URI.create("https://example.org/tile.png"), icons.get(0).uri());
+        assertEquals(144, icons.get(0).size());
+        assertArrayEquals(png, icons.get(1).data());
+        assertEquals(URI.create("https://example.org/img/favicon.png"), icons.get(2).uri());
+        assertEquals(64, icons.get(2).size());
+        assertNull(parsed.manifest());
+        assertEquals(List.of(icons.get(0), icons.get(1), icons.get(2)), IconDiscovery.rank(icons));
+    }
+
+    private static byte[] solidPng(int size, int color) throws IOException
+    {
+        BufferedImage image = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+                image.setRGB(x, y, color);
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(image, "png", png));
+        return png.toByteArray();
+    }
+
+    @Test
     void slowIconLookupDoesNotBlockFeedPolling() throws Exception
     {
         var iconStarted = new java.util.concurrent.CountDownLatch(1);
@@ -749,7 +853,8 @@ class FeedPollerTest
             }
         });
         server.createContext("/feed", exchange -> Fixtures.respond(exchange, 200,
-            "<rss version=\"2.0\"><channel><title>News</title><link>https://example.org/</link>"
+            "<rss version=\"2.0\"><channel><title>News</title><link>http://127.0.0.1:"
+                + server.getAddress().getPort() + "/</link>"
                 + "<description>News</description></channel></rss>"));
         server.start();
         try

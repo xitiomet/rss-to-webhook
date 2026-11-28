@@ -21,7 +21,14 @@ final class FeedReader
 {
     record Entry(String key, ObjectNode payload) {}
 
+    record Document(String link, List<Entry> entries) {}
+
     static List<Entry> parse(String url, byte[] xml) throws Exception
+    {
+        return read(url, xml).entries();
+    }
+
+    static Document read(String url, byte[] xml) throws Exception
     {
         SyndFeed feed = readFeed(xml);
         List<Entry> entries = new ArrayList<>();
@@ -56,13 +63,14 @@ final class FeedReader
             entry.getCategories().forEach(category -> categories.add(category.getName()));
             entries.add(new Entry(hash(id), payload));
         }
-        return entries;
+        return new Document(feed.getLink(), entries);
     }
 
     static String title(byte[] xml) throws Exception
     {
         return readFeed(xml).getTitle();
     }
+
 
     private static SyndFeed readFeed(byte[] xml) throws Exception
     {

@@ -41,6 +41,7 @@ final class FeedPoller implements AutoCloseable
     private final Clock clock;
     private final HttpClient client = new HttpClient();
     private final FeedIcons icons;
+    private final Map<String, String> siteLinks = new java.util.concurrent.ConcurrentHashMap<>();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final AtomicBoolean closed = new AtomicBoolean();
     private ObjectNode state;
@@ -78,7 +79,11 @@ final class FeedPoller implements AutoCloseable
         client.setUserAgentField(new org.eclipse.jetty.http.HttpField(HttpHeader.USER_AGENT, "RSS-to-Webhook/1.0"));
         client.setConnectTimeout(10000);
         client.start();
-        icons = new FeedIcons(configs.resourceDirectory(), client);
+        state.get("feeds").properties().forEach(feed -> {
+            if (feed.getValue().path("siteUrl").isTextual())
+                siteLinks.put(feed.getKey(), feed.getValue().get("siteUrl").asText());
+        });
+        icons = new FeedIcons(configs.resourceDirectory(), client, siteLinks::get);
         publishStatus(null);
     }
 
@@ -92,7 +97,6 @@ final class FeedPoller implements AutoCloseable
         try
         {
             AppConfig config = configs.get();
-            config.feeds().forEach(feed -> icons.ensure(feed.url()));
             ObjectNode next = state.deepCopy();
             reconcile(next, config);
             long now = clock.millis();
@@ -112,6 +116,8 @@ final class FeedPoller implements AutoCloseable
                 if (now >= saved.path("nextPollAt").asLong())
                     poll(feed, saved, (ArrayNode) next.get("pending"), config, now);
             }
+            // After polling, so newly added feeds can use their declared website for icon discovery.
+            config.feeds().forEach(feed -> icons.ensure(feed.url()));
             if (!next.equals(state))
             {
                 // Persist discovery before any POST, so a crash cannot silently lose a queued entry.
@@ -154,7 +160,11 @@ final class FeedPoller implements AutoCloseable
                     saved.put("nextPollAt", Math.max(saved.get("nextPollAt").asLong(), retryAfter(response, now)));
                 throw new IOException("Feed returned HTTP " + response.getStatus());
             }
-            List<FeedReader.Entry> entries = FeedReader.parse(feed.url(), response.getContent());
+            FeedReader.Document document = FeedReader.read(feed.url(), response.getContent());
+            List<FeedReader.Entry> entries = document.entries();
+            String siteUrl = document.link() == null ? "" : document.link().trim();
+            saved.put("siteUrl", siteUrl);
+            siteLinks.put(feed.url(), siteUrl);
             ObjectNode seen = (ObjectNode) saved.get("seen");
             ObjectNode imported = saved.has("entries") ? (ObjectNode) saved.get("entries") : saved.putObject("entries");
             boolean initialized = saved.path("initialized").asBoolean();
@@ -210,6 +220,7 @@ final class FeedPoller implements AutoCloseable
         String title = FeedReader.title(response.getContent());
         return title == null ? "" : title.trim();
     }
+
 
     private Request feedRequest(String url)
     {
@@ -516,7 +527,7 @@ final class FeedPoller implements AutoCloseable
             for (String field : List.of("nextPollAt", "lastCheckedAt", "lastSuccessAt"))
                 if (feed.has(field) && (!feed.get(field).isIntegralNumber() || !feed.get(field).canConvertToLong()))
                     throw new IOException("Invalid feed state timestamp");
-            for (String field : List.of("etag", "lastModified", "error"))
+            for (String field : List.of("etag", "lastModified", "error", "siteUrl"))
                 if (feed.hasNonNull(field) && !feed.get(field).isTextual())
                     throw new IOException("Invalid feed state field: " + field);
             if (feed.has("entries"))
