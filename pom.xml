@@ -16,8 +16,6 @@
     <!-- Debian architecture of the build machine; Java's os.arch matches Debian for amd64, riscv64, and s390x.
          The deb-arch-* profiles below map the names that differ. -->
     <debArch>${os.arch}</debArch>
-    <!-- Use the shared GraalVM reachability metadata repository; see the graalvm-without-metadata-schema profile. -->
-    <nativeMetadataRepository>true</nativeMetadataRepository>
   </properties>
   <dependencies>
     <dependency>
@@ -250,19 +248,6 @@
         <debArch>amd64</debArch>
       </properties>
     </profile>
-    <!-- native-maven-plugin refuses to use the shared metadata repository with a GraalVM that lacks this schema
-         file (seen with an arm64 install). Fall back to the project's own reachability metadata instead. -->
-    <profile>
-      <id>graalvm-without-metadata-schema</id>
-      <activation>
-        <file>
-          <missing>${java.home}/lib/svm/schemas/reachability-metadata-schema.json</missing>
-        </file>
-      </activation>
-      <properties>
-        <nativeMetadataRepository>false</nativeMetadataRepository>
-      </properties>
-    </profile>
     <profile>
       <id>linux-build</id>
       <activation>
@@ -291,8 +276,11 @@
               <!-- build from target/classes + dependency jars, not the shaded jar, so GraalVM jars are not duplicated -->
               <classesDirectory>${project.build.outputDirectory}</classesDirectory>
               <mainClass>${mainClass}</mainClass>
+              <!-- Third-party metadata is vendored under src/main/resources/META-INF/native-image (copied from
+                   GraalVM reachability metadata repository 1.0.20, CC0). The shared repository is not downloaded
+                   because its schema check fails with GraalVM installs that lack the bundled schema (seen on arm64). -->
               <metadataRepository>
-                <enabled>${nativeMetadataRepository}</enabled>
+                <enabled>false</enabled>
               </metadataRepository>
               <buildArgs>
                 <buildArg>--no-fallback</buildArg>
@@ -427,8 +415,11 @@
               <!-- build from target/classes + dependency jars, not the shaded jar, so GraalVM jars are not duplicated -->
               <classesDirectory>${project.build.outputDirectory}</classesDirectory>
               <mainClass>${mainClass}</mainClass>
+              <!-- Third-party metadata is vendored under src/main/resources/META-INF/native-image (copied from
+                   GraalVM reachability metadata repository 1.0.20, CC0). The shared repository is not downloaded
+                   because its schema check fails with GraalVM installs that lack the bundled schema (seen on arm64). -->
               <metadataRepository>
-                <enabled>${nativeMetadataRepository}</enabled>
+                <enabled>false</enabled>
               </metadataRepository>
               <buildArgs>
                 <buildArg>--no-fallback</buildArg>
@@ -501,8 +492,11 @@
               <!-- build from target/classes + dependency jars, not the shaded jar, so GraalVM jars are not duplicated -->
               <classesDirectory>${project.build.outputDirectory}</classesDirectory>
               <mainClass>${mainClass}</mainClass>
+              <!-- Third-party metadata is vendored under src/main/resources/META-INF/native-image (copied from
+                   GraalVM reachability metadata repository 1.0.20, CC0). The shared repository is not downloaded
+                   because its schema check fails with GraalVM installs that lack the bundled schema (seen on arm64). -->
               <metadataRepository>
-                <enabled>${nativeMetadataRepository}</enabled>
+                <enabled>false</enabled>
               </metadataRepository>
               <buildArgs>
                 <buildArg>--no-fallback</buildArg>
