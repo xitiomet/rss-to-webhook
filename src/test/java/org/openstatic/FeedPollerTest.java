@@ -3,7 +3,9 @@ package org.openstatic;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.IndexColorModel;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -17,6 +19,8 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.zip.CRC32;
+import java.util.zip.DeflaterOutputStream;
 
 import javax.imageio.ImageIO;
 
@@ -425,6 +429,8 @@ class FeedPollerTest
             byte[] damaged = nearby.clone();
             byte[] oversized = java.util.Arrays.copyOf(nearby, 2 * 1024 * 1024 + 1);
             int damagedOffset = ByteBuffer.wrap(damaged).order(ByteOrder.LITTLE_ENDIAN).getInt(34);
+            int pngLength = ByteBuffer.wrap(damaged).order(ByteOrder.LITTLE_ENDIAN).getInt(30);
+            byte[] directPng = java.util.Arrays.copyOfRange(nearby, damagedOffset, damagedOffset + pngLength);
             damaged[damagedOffset] ^= 0x7f;
             byte[] oversizedFrame = nearby.clone();
             ByteBuffer pngHeader = ByteBuffer.wrap(oversizedFrame).order(ByteOrder.BIG_ENDIAN);
@@ -464,6 +470,10 @@ class FeedPollerTest
                 requests.add(exchange.getRequestURI().getPath());
                 Fixtures.respondBytes(exchange, 200, oversizedFrame);
             });
+            fixtures.server.createContext("/png/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respondBytes(exchange, 200, directPng);
+            });
             fixtures.server.createContext("/favicon.ico", exchange -> {
                 requests.add(exchange.getRequestURI().getPath());
                 Fixtures.respondBytes(exchange, 200, root);
@@ -474,6 +484,7 @@ class FeedPollerTest
             String damagedFeed = fixtures.url("/damaged/feed.xml");
             String largeFeed = fixtures.url("/large/feed.xml");
             String largeFrameFeed = fixtures.url("/large-frame/feed.xml");
+            String pngFeed = fixtures.url("/png/feed.xml");
             String rootFeed = fixtures.url("/root-feed");
             List<AppConfig.Feed> feeds = List.of(new AppConfig.Feed(near, "Near", 60, false),
                 new AppConfig.Feed(missing, "Missing", 60, false),
@@ -481,6 +492,7 @@ class FeedPollerTest
                 new AppConfig.Feed(damagedFeed, "Damaged", 60, false),
                 new AppConfig.Feed(largeFeed, "Large", 60, false),
                 new AppConfig.Feed(largeFrameFeed, "Large frame", 60, false),
+                new AppConfig.Feed(pngFeed, "PNG", 60, false),
                 new AppConfig.Feed(rootFeed, "Root", 60, false));
             ConfigStore config = new ConfigStore(directory.resolve("icons.json"));
             config.save(new AppConfig(feeds, List.of()));
@@ -497,14 +509,14 @@ class FeedPollerTest
                 while (System.nanoTime() < deadline);
                 JsonNode icons = poller.status().get("feedIcons");
                 assertEquals(feeds.size(), icons.size(), requests.toString());
-                for (String url : List.of(near, missing, invalid, damagedFeed, largeFeed, largeFrameFeed, rootFeed))
+                for (String url : List.of(near, missing, invalid, damagedFeed, largeFeed, largeFrameFeed, pngFeed, rootFeed))
                 {
                     String relative = icons.get(url).asText();
                     assertEquals("res/" + FeedReader.hash(url) + ".png", relative);
                     BufferedImage image = ImageIO.read(config.resourceDirectory().resolve(relative.substring(4)).toFile());
                     assertEquals(128, image.getWidth());
                     assertEquals(128, image.getHeight());
-                    assertEquals(url.equals(near) ? 0xff00ff00
+                    assertEquals(url.equals(near) || url.equals(pngFeed) ? 0xff00ff00
                         : url.equals(damagedFeed) || url.equals(largeFrameFeed) ? 0xffff0000 : 0xff0000ff,
                         image.getRGB(64, 64));
                 }
@@ -514,10 +526,203 @@ class FeedPollerTest
                 assertEquals(1, requests.stream().filter("/damaged/favicon.ico"::equals).count());
                 assertEquals(1, requests.stream().filter("/large/favicon.ico"::equals).count());
                 assertEquals(1, requests.stream().filter("/large-frame/favicon.ico"::equals).count());
+                assertEquals(1, requests.stream().filter("/png/favicon.ico"::equals).count());
                 assertEquals(4, requests.stream().filter("/favicon.ico"::equals).count(),
                     "Root-level feeds should request the root favicon only once");
             }
         }
+    }
+
+    @Test
+    void bitmapAndTransparentPngIconsAreConvertedSafely() throws Exception
+    {
+        byte[] bitmap;
+        try (var resource = FeedPollerTest.class.getResourceAsStream("/rss-to-webhook.ico"))
+        {
+            assertNotNull(resource);
+            bitmap = resource.readAllBytes();
+        }
+        ByteBuffer data = ByteBuffer.wrap(bitmap).order(ByteOrder.LITTLE_ENDIAN);
+        int entry = -1;
+        for (int i = 0; i < Short.toUnsignedInt(data.getShort(4)); i++)
+        {
+            if (Byte.toUnsignedInt(data.get(6 + i * 16)) == 128)
+                entry = 6 + i * 16;
+        }
+        assertTrue(entry >= 0);
+        data.putInt(data.getInt(entry + 12) + 32, Integer.MAX_VALUE);
+
+        BufferedImage transparent = new BufferedImage(16, 8, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++)
+                transparent.setRGB(x, y, 0xffff0000);
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(transparent, "png", png));
+        byte[] image = pngWithCompressedProfile(png.toByteArray());
+        ByteBuffer wrapped = ByteBuffer.allocate(22 + image.length).order(ByteOrder.LITTLE_ENDIAN);
+        wrapped.putShort((short) 0).putShort((short) 1).putShort((short) 1);
+        wrapped.put((byte) 16).put((byte) 8).put((byte) 0).put((byte) 0);
+        wrapped.putShort((short) 1).putShort((short) 32).putInt(image.length).putInt(22).put(image);
+
+        try (Fixtures fixtures = new Fixtures())
+        {
+            List<String> requests = new CopyOnWriteArrayList<>();
+            fixtures.server.createContext("/bitmap/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respondBytes(exchange, 200, bitmap);
+            });
+            fixtures.server.createContext("/alpha/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respondBytes(exchange, 200, image);
+            });
+            fixtures.server.createContext("/wrapped/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respondBytes(exchange, 200, wrapped.array());
+            });
+            fixtures.server.createContext("/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respondBytes(exchange, 404, new byte[0]);
+            });
+            String bitmapFeed = fixtures.url("/bitmap/feed.xml");
+            String alphaFeed = fixtures.url("/alpha/feed.xml");
+            String wrappedFeed = fixtures.url("/wrapped/feed.xml");
+            ConfigStore config = new ConfigStore(directory.resolve("transparent.json"));
+            config.save(new AppConfig(List.of(
+                new AppConfig.Feed(bitmapFeed, "Bitmap", 60, false),
+                new AppConfig.Feed(alphaFeed, "Transparent", 60, false),
+                new AppConfig.Feed(wrappedFeed, "Wrapped", 60, false)), List.of()));
+            try (FeedPoller poller = new FeedPoller(config, new TestClock()))
+            {
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12);
+                do
+                {
+                    poller.tick();
+                    if (poller.status().get("feedIcons").size() == 3)
+                        break;
+                    Thread.sleep(25);
+                }
+                while (System.nanoTime() < deadline);
+                JsonNode icons = poller.status().get("feedIcons");
+                assertEquals(3, icons.size(), requests.toString());
+                for (String url : List.of(alphaFeed, wrappedFeed))
+                {
+                    BufferedImage icon = ImageIO.read(config.resourceDirectory()
+                        .resolve(icons.get(url).asText().substring(4)).toFile());
+                    assertEquals(128, icon.getWidth());
+                    assertEquals(128, icon.getHeight());
+                    assertEquals(0, icon.getRGB(32, 16));
+                    assertEquals(0xffff0000, icon.getRGB(32, 64));
+                    assertEquals(0, icon.getRGB(96, 64));
+                    int edge = icon.getRGB(63, 64);
+                    assertTrue((edge >>> 24) > 0 && (edge >>> 24) < 255);
+                    assertEquals(0x00ff0000, edge & 0x00ffffff);
+                }
+                assertFalse(requests.contains("/favicon.ico"), "A valid smaller frame should avoid root fallback");
+            }
+        }
+    }
+
+    @Test
+    void bitmapIconsUseThe128PixelV4AndV5FramesIncludingAlpha() throws Exception
+    {
+        byte[] pngIcon = ico(0xffff0000, 0xffff0000);
+        ByteBuffer pngDirectory = ByteBuffer.wrap(pngIcon).order(ByteOrder.LITTLE_ENDIAN);
+        int smallOffset = pngDirectory.getInt(18);
+        int smallLength = pngDirectory.getInt(14);
+        byte[] small = java.util.Arrays.copyOfRange(pngIcon, smallOffset, smallOffset + smallLength);
+        for (int headerSize : new int[] { 108, 124 })
+        {
+            ByteBuffer bitmap = ByteBuffer.allocate(headerSize + 128 * 128 * 4 + 128 * 16).order(ByteOrder.LITTLE_ENDIAN);
+            bitmap.putInt(headerSize).putInt(128).putInt(256).putShort((short) 1).putShort((short) 32)
+                .putInt(3).putInt(128 * 128 * 4);
+            bitmap.putInt(40, 0x00ff0000).putInt(44, 0x0000ff00).putInt(48, 0x000000ff).putInt(52, 0xff000000);
+            for (int i = 0; i < 128 * 128; i++)
+                bitmap.putInt(headerSize + i * 4, 0xff00ff00);
+            bitmap.putInt(headerSize + 127 * 128 * 4, 0x80ff0000);
+            bitmap.putInt(headerSize + (127 * 128 + 1) * 4, 0);
+
+            IconRaster image = IconRaster.decode(iconFrames(new byte[][] { small, bitmap.array() },
+                new int[] { 16, 128 }, new int[] { 16, 128 }));
+            assertEquals(128, image.width());
+            assertEquals(128, image.height());
+            assertEquals(0xff00ff00, image.pixels()[64 * 128 + 64]);
+            assertEquals(0x80ff0000, image.pixels()[0]);
+            assertEquals(0, image.pixels()[1]);
+        }
+    }
+
+    @Test
+    void indexedBitmapMasksAndPngTransparencyArePreserved() throws Exception
+    {
+        ByteBuffer bitmap = ByteBuffer.allocate(40 + 8 + 8 + 8).order(ByteOrder.LITTLE_ENDIAN);
+        bitmap.putInt(40).putInt(2).putInt(4).putShort((short) 1).putShort((short) 8)
+            .putInt(0).putInt(8).putInt(0).putInt(0).putInt(2).putInt(0);
+        bitmap.putInt(0x000000ff).putInt(0x00ff0000);
+        bitmap.put(new byte[] { 0, 1, 0, 0, 1, 0, 0, 0 });
+        bitmap.put(new byte[] { 0x40, 0, 0, 0, (byte) 0x80, 0, 0, 0 });
+        IconRaster dib = IconRaster.decode(iconFrames(new byte[][] { bitmap.array() }, new int[] { 2 }, new int[] { 2 }));
+        assertEquals(0x00ff0000, dib.pixels()[0]);
+        assertEquals(0xff0000ff, dib.pixels()[1]);
+        assertEquals(0xff0000ff, dib.pixels()[2]);
+        assertEquals(0x00ff0000, dib.pixels()[3]);
+
+        IndexColorModel palette = new IndexColorModel(1, 2, new byte[] { (byte) 255, 0 },
+            new byte[] { 0, 0 }, new byte[] { 0, (byte) 255 }, new byte[] { (byte) 255, 0 });
+        BufferedImage indexed = new BufferedImage(2, 1, BufferedImage.TYPE_BYTE_INDEXED, palette);
+        indexed.getRaster().setSample(0, 0, 0, 0);
+        indexed.getRaster().setSample(1, 0, 0, 1);
+        ByteArrayOutputStream indexedBytes = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(indexed, "png", indexedBytes));
+        IconRaster indexedPng = IconRaster.decode(indexedBytes.toByteArray());
+        assertEquals(0xffff0000, indexedPng.pixels()[0]);
+        assertEquals(0, indexedPng.pixels()[1] >>> 24);
+
+        var grayInfo = new ar.com.hjg.pngj.ImageInfo(2, 1, 16, false, true, false);
+        ByteArrayOutputStream grayBytes = new ByteArrayOutputStream();
+        var writer = new ar.com.hjg.pngj.PngWriter(grayBytes, grayInfo);
+        var transparency = new ar.com.hjg.pngj.chunks.PngChunkTRNS(grayInfo);
+        transparency.setGray(0x1234);
+        writer.queueChunk(transparency);
+        writer.writeRowInt(new int[] { 0x1234, 0xffff });
+        writer.end();
+        IconRaster grayPng = IconRaster.decode(grayBytes.toByteArray());
+        assertEquals(0, grayPng.pixels()[0] >>> 24);
+        assertEquals(0xffffffff, grayPng.pixels()[1]);
+
+        var rgbInfo = new ar.com.hjg.pngj.ImageInfo(2, 1, 8, false);
+        ByteArrayOutputStream rgbBytes = new ByteArrayOutputStream();
+        var rgbWriter = new ar.com.hjg.pngj.PngWriter(rgbBytes, rgbInfo);
+        rgbWriter.writeRowInt(new int[] { 1, 2, 3, 200, 100, 50 });
+        rgbWriter.end();
+        IconRaster rgbPng = IconRaster.decode(pngWithChunk(rgbBytes.toByteArray(), "tRNS",
+            new byte[] { 0, 1, 0, 2, 0, 3 }));
+        assertEquals(0, rgbPng.pixels()[0] >>> 24);
+        assertEquals(0xffc86432, rgbPng.pixels()[1]);
+    }
+
+    @Test
+    void interlacedPngIconsPreservePixels() throws Exception
+    {
+        BufferedImage source = new BufferedImage(9, 9, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < 9; y++)
+            for (int x = 0; x < 9; x++)
+                source.setRGB(x, y, 0xff000000 | x * 25 << 16 | y * 25 << 8 | (x + y) * 10);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        var writer = ImageIO.getImageWritersByFormatName("png").next();
+        try (var output = ImageIO.createImageOutputStream(bytes))
+        {
+            writer.setOutput(output);
+            var options = writer.getDefaultWriteParam();
+            options.setProgressiveMode(javax.imageio.ImageWriteParam.MODE_DEFAULT);
+            writer.write(null, new javax.imageio.IIOImage(source, null, null), options);
+        }
+        finally
+        {
+            writer.dispose();
+        }
+        assertEquals(1, bytes.toByteArray()[28], "The fixture must use PNG interlacing");
+        IconRaster image = IconRaster.decode(bytes.toByteArray());
+        assertArrayEquals(source.getRGB(0, 0, 9, 9, null, 0, 9), image.pixels());
     }
 
     @Test
@@ -576,6 +781,25 @@ class FeedPollerTest
         }
     }
 
+    private static byte[] iconFrames(byte[][] frames, int[] widths, int[] heights)
+    {
+        int offset = 6 + 16 * frames.length;
+        int length = offset;
+        for (byte[] frame : frames)
+            length += frame.length;
+        ByteBuffer data = ByteBuffer.allocate(length).order(ByteOrder.LITTLE_ENDIAN);
+        data.putShort((short) 0).putShort((short) 1).putShort((short) frames.length);
+        for (int i = 0; i < frames.length; i++)
+        {
+            data.put((byte) widths[i]).put((byte) heights[i]).put((byte) 0).put((byte) 0)
+                .putShort((short) 1).putShort((short) 32).putInt(frames[i].length).putInt(offset);
+            offset += frames[i].length;
+        }
+        for (byte[] frame : frames)
+            data.put(frame);
+        return data.array();
+    }
+
     private static byte[] ico(int smallColor, int largeColor) throws IOException
     {
         List<byte[]> images = new ArrayList<>();
@@ -589,6 +813,7 @@ class FeedPollerTest
             assertTrue(ImageIO.write(image, "png", png));
             images.add(png.toByteArray());
         }
+
         int offset = 6 + 16 * images.size();
         ByteBuffer data = ByteBuffer.allocate(offset + images.stream().mapToInt(image -> image.length).sum())
             .order(ByteOrder.LITTLE_ENDIAN);
@@ -602,6 +827,38 @@ class FeedPollerTest
         }
         images.forEach(data::put);
         return data.array();
+    }
+
+    private static byte[] pngWithCompressedProfile(byte[] png) throws IOException
+    {
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        try (DeflaterOutputStream deflater = new DeflaterOutputStream(compressed))
+        {
+            deflater.write(new byte[128 * 1024]);
+        }
+        ByteArrayOutputStream profile = new ByteArrayOutputStream();
+        profile.write("profile".getBytes(StandardCharsets.US_ASCII));
+        profile.write(0);
+        profile.write(0);
+        profile.write(compressed.toByteArray());
+        return pngWithChunk(png, "iCCP", profile.toByteArray());
+    }
+
+    private static byte[] pngWithChunk(byte[] png, String chunkType, byte[] contents) throws IOException
+    {
+        byte[] type = chunkType.getBytes(StandardCharsets.US_ASCII);
+        CRC32 crc = new CRC32();
+        crc.update(type);
+        crc.update(contents);
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        result.write(png, 0, 33);
+        DataOutputStream chunk = new DataOutputStream(result);
+        chunk.writeInt(contents.length);
+        chunk.write(type);
+        chunk.write(contents);
+        chunk.writeInt((int) crc.getValue());
+        result.write(png, 33, png.length - 33);
+        return result.toByteArray();
     }
 
     @Test

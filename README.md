@@ -144,7 +144,10 @@ a new one.
   external entities are disabled. HTML content is preserved as **strings**, not rendered.
 * Feed icons are fetched in the background, first from `favicon.ico` alongside
   the feed URL and then from the domain root if needed. The best available icon
-  frame is converted to a 128×128 PNG in `res/`; images are limited to 2 MiB.
+  frame from an ICO or PNG is converted to a 128×128 PNG in `res/`; images are
+  limited to 2 MiB. ICO bitmap frames support uncompressed and bitfield color
+  formats; other favicon formats are skipped.
+  PNG color profiles and compressed text metadata are discarded during conversion.
   Missing or invalid icons do not stop polling or delivery. Failed lookups are
   logged and retried after 24 hours; deleting a cached PNG allows it to be fetched
   again. Icon files are accessible only to authenticated administrators.
@@ -239,5 +242,5 @@ java -jar target/rss-to-webhook-1.0.jar
 installer builds, requiring their native toolchains. Source launchers (`run.sh`
 and `run.cmd`) compile and run without building the native installers.
 
-Icon decoding uses TwelveMonkeys ImageIO under its
-[BSD 3-Clause license](src/main/resources/META-INF/LICENSE-TwelveMonkeys.txt).
+PNG decoding uses PNGJ under the
+[Apache License 2.0](src/main/resources/META-INF/LICENSE-PNGJ.txt).

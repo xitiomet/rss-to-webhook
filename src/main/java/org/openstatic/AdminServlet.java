@@ -73,9 +73,9 @@ final class AdminServlet extends HttpServlet
             resource(response, "/admin/login.js", "text/javascript");
             return;
         }
-        if ("GET".equals(method) && "/twelvemonkeys-license.txt".equals(path))
+        if ("GET".equals(method) && "/pngj-license.txt".equals(path))
         {
-            resource(response, "/META-INF/LICENSE-TwelveMonkeys.txt", "text/plain");
+            resource(response, "/META-INF/LICENSE-PNGJ.txt", "text/plain");
             return;
         }
         if ("POST".equals(method) && "/login".equals(path))

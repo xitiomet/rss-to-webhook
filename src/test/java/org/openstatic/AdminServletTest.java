@@ -52,10 +52,11 @@ class AdminServletTest
                 for (String path : new String[] { "/style.css", "/login.js" })
                     assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + path)).build(),
                         HttpResponse.BodyHandlers.ofString()).statusCode(), "Sign-in page assets must be public");
-                HttpResponse<String> license = client.send(HttpRequest.newBuilder(URI.create(base + "/twelvemonkeys-license.txt")).build(),
+                HttpResponse<String> license = client.send(HttpRequest.newBuilder(URI.create(base + "/pngj-license.txt")).build(),
                     HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, license.statusCode());
-                assertTrue(license.body().contains("Copyright (c) 2008-2020, Harald Kuhr"));
+                assertTrue(license.body().contains("PNGJ"));
+                assertTrue(license.body().contains("Apache License"));
                 HttpResponse<byte[]> favicon = client.send(HttpRequest.newBuilder(URI.create(base + "/favicon.ico")).build(),
                     HttpResponse.BodyHandlers.ofByteArray());
                 assertEquals(200, favicon.statusCode(), "The favicon must be available before sign-in");

@@ -26,9 +26,9 @@
         <version>2.1.0</version>
     </dependency>
     <dependency>
-        <groupId>com.twelvemonkeys.imageio</groupId>
-        <artifactId>imageio-bmp</artifactId>
-        <version>3.15.3</version>
+        <groupId>ar.com.hjg</groupId>
+        <artifactId>pngj</artifactId>
+        <version>2.1.0</version>
     </dependency>
     <dependency>
         <groupId>org.junit.jupiter</groupId>
@@ -236,7 +236,7 @@
                               </mapper>
                             </data>
                             <data>
-                              <src>${project.basedir}/src/main/resources/META-INF/LICENSE-TwelveMonkeys.txt</src>
+                              <src>${project.basedir}/src/main/resources/META-INF/LICENSE-PNGJ.txt</src>
                               <type>file</type>
                               <mapper>
                                 <type>perm</type>
