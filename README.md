@@ -273,8 +273,17 @@ java -jar target/rss-to-webhook-1.0.jar
 ```
 
 `mvn package` retains the project's platform-specific GraalVM native image and
-installer builds, requiring their native toolchains. Source launchers (`run.sh`
-and `run.cmd`) compile and run without building the native installers.
+installer builds, requiring their native toolchains. On Linux it produces
+`target/rss-to-webhook-<version>-native-<arch>.deb`, where `<arch>` is the build
+machine's Debian architecture (for example `amd64` or `arm64`). Source launchers
+(`run.sh` and `run.cmd`) compile and run without building the native installers.
+
+Native builds do not download the shared GraalVM reachability metadata repository.
+Metadata for third-party libraries (Jetty, Jackson, SLF4J, Commons CLI, and Jakarta
+APIs) is vendored under `src/main/resources/META-INF/native-image/<group>/<artifact>/`,
+copied from repository version 1.0.20 (CC0). When upgrading one of these libraries,
+refresh its file from the
+[GraalVM reachability metadata repository](https://github.com/oracle/graalvm-reachability-metadata).
 
 PNG decoding uses PNGJ under the
 [Apache License 2.0](src/main/resources/META-INF/LICENSE-PNGJ.txt).
