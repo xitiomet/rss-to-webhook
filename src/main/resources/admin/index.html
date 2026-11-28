@@ -25,14 +25,14 @@
     </div>
     <form id="configuration" novalidate>
         <section id="panel-feeds" role="tabpanel" aria-labelledby="tab-feeds" tabindex="0">
-            <div class="section-heading"><div><h2>RSS &amp; Atom feeds</h2><p>First scans establish a baseline. Only new entries are delivered.</p></div><button id="add-feed" type="button">+ Add feed</button></div>
+            <div class="section-heading"><div><h2>RSS &amp; Atom feeds</h2><p>New feed names default to the feed title. First scans establish a baseline; only new entries are delivered.</p></div><button id="add-feed" type="button">+ Add feed</button></div>
             <div id="feeds" class="rows"></div>
         </section>
         <section id="panel-webhooks" role="tabpanel" aria-labelledby="tab-webhooks" tabindex="0" hidden>
-            <div class="section-heading"><div><h2>Webhook endpoints</h2><p>Every new entry is posted as JSON to every enabled endpoint.</p></div><button id="add-webhook" type="button">+ Add webhook</button></div>
+            <div class="section-heading"><div><h2>Webhook endpoints</h2><p>Choose which feeds send new entries to each endpoint.</p></div><button id="add-webhook" type="button">+ Add webhook</button></div>
             <div id="webhooks" class="rows"></div>
         </section>
-        <div class="actions"><p>Changes take effect after saving. Disabling pauses queued deliveries; removing discards them.</p><button id="save" class="primary" type="submit" disabled>Save configuration</button></div>
+        <div class="actions"><p>Changes take effect after saving. Disabling or deselecting pauses queued deliveries; removing a feed or endpoint discards them.</p><button id="save" class="primary" type="submit" disabled>Save configuration</button></div>
     </form>
     <section id="panel-entries" role="tabpanel" aria-labelledby="tab-entries" tabindex="0" hidden>
         <div class="section-heading"><div><h2>Imported entries</h2><p>Browse saved entries, inspect their JSON, and send a one-off test.</p></div><button id="refresh-entries" type="button">Refresh entries</button></div>
@@ -63,7 +63,7 @@
         <div class="section-heading"><div><h2>Delivery status</h2><p id="pending">Loading status...</p></div><button id="refresh" type="button">Refresh</button></div>
         <div id="status" class="status"></div>
     </section>
-    <footer>Polling defaults to 15 minutes. Failed deliveries retry automatically.</footer>
+    <footer>Polling defaults to 15 minutes. Failed deliveries retry automatically. <a href="twelvemonkeys-license.txt">Third-party license</a></footer>
 </main>
 </body>
 </html>

@@ -6,6 +6,7 @@ import java.nio.file.Path;
 
 final class ConfigStore
 {
+    static final String CONFIG_NAME = "rss-to-webhook.json";
     private final Path path;
     private AppConfig config;
 
@@ -19,6 +20,7 @@ final class ConfigStore
             this.config = AppConfig.empty();
             JsonFiles.write(this.path, this.config.toJson());
         }
+        Files.createDirectories(resourceDirectory());
     }
 
     synchronized AppConfig get()
@@ -40,5 +42,10 @@ final class ConfigStore
     Path logPath()
     {
         return path.resolveSibling(path.getFileName() + ".log.json");
+    }
+
+    Path resourceDirectory()
+    {
+        return path.getParent().resolve("res");
     }
 }

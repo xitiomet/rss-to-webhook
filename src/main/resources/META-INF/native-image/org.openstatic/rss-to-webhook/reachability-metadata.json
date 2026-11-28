@@ -1,6 +1,51 @@
 {
   "reflection": [
     {
+      "type": "com.twelvemonkeys.imageio.plugins.bmp.BMPImageReaderSpi",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "com.twelvemonkeys.imageio.plugins.bmp.CURImageReaderSpi",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "com.twelvemonkeys.imageio.plugins.bmp.ICOImageReaderSpi",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "com.twelvemonkeys.imageio.plugins.bmp.BMPImageWriterSpi",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "com.twelvemonkeys.imageio.plugins.bmp.ICOImageWriterSpi",
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
       "type": "com.fasterxml.jackson.databind.ext.Java7SupportImpl",
       "methods": [
         {
@@ -836,6 +881,15 @@
     },
     {
       "glob": "META-INF/services/java.util.spi.ResourceBundleControlProvider"
+    },
+    {
+      "glob": "META-INF/services/javax.imageio.spi.ImageReaderSpi"
+    },
+    {
+      "glob": "META-INF/services/javax.imageio.spi.ImageWriterSpi"
+    },
+    {
+      "glob": "META-INF/LICENSE-TwelveMonkeys.txt"
     },
     {
       "glob": "META-INF/services/javax.xml.parsers.SAXParserFactory"

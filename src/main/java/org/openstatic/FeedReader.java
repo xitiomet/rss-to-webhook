@@ -23,13 +23,7 @@ final class FeedReader
 
     static List<Entry> parse(String url, byte[] xml) throws Exception
     {
-        SAXBuilder builder = new SAXBuilder();
-        builder.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-        builder.setFeature("http://xml.org/sax/features/external-general-entities", false);
-        builder.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-        builder.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
-        builder.setExpandEntities(false);
-        SyndFeed feed = new SyndFeedInput().build(builder.build(new ByteArrayInputStream(xml)));
+        SyndFeed feed = readFeed(xml);
         List<Entry> entries = new ArrayList<>();
         for (SyndEntry entry : feed.getEntries())
         {
@@ -63,6 +57,22 @@ final class FeedReader
             entries.add(new Entry(hash(id), payload));
         }
         return entries;
+    }
+
+    static String title(byte[] xml) throws Exception
+    {
+        return readFeed(xml).getTitle();
+    }
+
+    private static SyndFeed readFeed(byte[] xml) throws Exception
+    {
+        SAXBuilder builder = new SAXBuilder();
+        builder.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        builder.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        builder.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        builder.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        builder.setExpandEntities(false);
+        return new SyndFeedInput().build(builder.build(new ByteArrayInputStream(xml)));
     }
 
     static String hash(String value)

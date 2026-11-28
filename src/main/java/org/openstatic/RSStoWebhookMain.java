@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.DefaultParser;
@@ -21,15 +22,17 @@ import org.eclipse.jetty.server.ServerConnector;
 
 public class RSStoWebhookMain
 {
-    record Arguments(int port, Path configFile, String password, String bindAddress, boolean help) {}
+    record Arguments(int port, Path configDirectory, String password, String bindAddress, boolean help, boolean defaultDirectory) {}
 
     static final int DEFAULT_PORT = 28215;
-    static final String DEFAULT_CONFIG_NAME = ".rss-to-webhook.json";
+    static final String DEFAULT_CONFIG_DIRECTORY = ".rss-to-webhook";
+    static final String LEGACY_CONFIG_NAME = ".rss-to-webhook.json";
 
-    // The state and log files live beside the config, so the whole directory must be writable.
-    static Path defaultConfigFile(Path launchDirectory, Path homeDirectory)
+    static Path defaultConfigDirectory(Path launchDirectory, Path homeDirectory)
     {
-        return (writable(launchDirectory) ? launchDirectory : homeDirectory).resolve(DEFAULT_CONFIG_NAME);
+        Path launchConfig = launchDirectory.resolve(DEFAULT_CONFIG_DIRECTORY);
+        Path probe = Files.exists(launchConfig) ? launchConfig : launchDirectory;
+        return (writable(probe) ? launchDirectory : homeDirectory).resolve(DEFAULT_CONFIG_DIRECTORY);
     }
 
     private static boolean writable(Path directory)
@@ -45,9 +48,9 @@ public class RSStoWebhookMain
         }
     }
 
-    private static Path defaultConfigFile()
+    private static Path defaultConfigDirectory()
     {
-        return defaultConfigFile(Path.of("").toAbsolutePath(), Path.of(System.getProperty("user.home")));
+        return defaultConfigDirectory(Path.of("").toAbsolutePath(), Path.of(System.getProperty("user.home")));
     }
 
     static Options options()
@@ -55,8 +58,8 @@ public class RSStoWebhookMain
         Options options = new Options();
         options.addOption(new Option("?", "help", false, "Shows help"));
         options.addOption(new Option("p", "port", true, "HTTP server port (default: " + DEFAULT_PORT + ")"));
-        options.addOption(new Option("f", "config-file", true, "Configuration file (default: ./" + DEFAULT_CONFIG_NAME
-            + ", or ~/" + DEFAULT_CONFIG_NAME + " if the current directory is not writable)"));
+        options.addOption(new Option("d", "config-dir", true, "Configuration directory (default: ./" + DEFAULT_CONFIG_DIRECTORY
+            + ", or ~/" + DEFAULT_CONFIG_DIRECTORY + " if the current directory is not writable)"));
         options.addOption(new Option(null, "password", true, "Password for the admin sign-in page"));
         options.addOption(new Option(null, "bind-address", true, "Listen address (default: 127.0.0.1; remote access requires a password)"));
         return options;
@@ -68,7 +71,7 @@ public class RSStoWebhookMain
         if (!cmd.getArgList().isEmpty())
             throw new ParseException("Unexpected positional arguments: " + cmd.getArgList());
         if (cmd.hasOption("help"))
-            return new Arguments(DEFAULT_PORT, null, null, "127.0.0.1", true);
+            return new Arguments(DEFAULT_PORT, null, null, "127.0.0.1", true, true);
         int port;
         try
         {
@@ -83,8 +86,53 @@ public class RSStoWebhookMain
         String password = cmd.getOptionValue("password");
         if (password != null && password.isEmpty())
             throw new ParseException("Password cannot be empty");
-        return new Arguments(port, cmd.hasOption("config-file") ? Path.of(cmd.getOptionValue("config-file")) : defaultConfigFile(),
-            password, cmd.getOptionValue("bind-address", "127.0.0.1"), false);
+        String configDirectory = cmd.getOptionValue("config-dir");
+        if (configDirectory != null && configDirectory.isBlank())
+            throw new ParseException("Configuration directory cannot be empty");
+        return new Arguments(port, configDirectory == null ? defaultConfigDirectory() : Path.of(configDirectory),
+            password, cmd.getOptionValue("bind-address", "127.0.0.1"), false, configDirectory == null);
+    }
+
+    static void migrateDefaultConfig(Path configDirectory) throws IOException
+    {
+        Path directory = configDirectory.toAbsolutePath();
+        Path legacy = directory.getParent().resolve(LEGACY_CONFIG_NAME);
+        Path target = directory.resolve(ConfigStore.CONFIG_NAME);
+        if (!Files.exists(legacy) || Files.exists(target))
+            return;
+        Files.createDirectories(directory);
+        copyLegacy(legacy.resolveSibling(LEGACY_CONFIG_NAME + ".state.json"),
+            target.resolveSibling(ConfigStore.CONFIG_NAME + ".state.json"));
+        copyLegacy(legacy.resolveSibling(LEGACY_CONFIG_NAME + ".log.json"),
+            target.resolveSibling(ConfigStore.CONFIG_NAME + ".log.json"));
+        copyLegacy(legacy, target);
+        System.out.println("Copied existing configuration data to " + directory);
+    }
+
+    private static void copyLegacy(Path source, Path target) throws IOException
+    {
+        if (!Files.exists(source))
+        {
+            if (Files.exists(target))
+                throw new IOException("Cannot migrate: destination exists without a matching legacy file: " + target);
+            return;
+        }
+        if (Files.exists(target))
+        {
+            if (Files.mismatch(source, target) != -1)
+                throw new IOException("Cannot migrate " + source + ": destination already exists and differs: " + target);
+            return;
+        }
+        Path temporary = Files.createTempFile(target.getParent(), ".rss-to-webhook-migrate-", ".tmp");
+        try
+        {
+            Files.copy(source, temporary, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temporary, target);
+        }
+        finally
+        {
+            Files.deleteIfExists(temporary);
+        }
     }
 
     public static void main(String[] args)
@@ -111,7 +159,9 @@ public class RSStoWebhookMain
             InetAddress address = InetAddress.getByName(arguments.bindAddress());
             if (!address.isLoopbackAddress() && arguments.password() == null)
                 throw new IllegalArgumentException("A password is required when listening outside localhost");
-            ConfigStore configs = new ConfigStore(arguments.configFile());
+            if (arguments.defaultDirectory())
+                migrateDefaultConfig(arguments.configDirectory());
+            ConfigStore configs = new ConfigStore(arguments.configDirectory().resolve(ConfigStore.CONFIG_NAME));
             try (FeedPoller poller = new FeedPoller(configs))
             {
                 Server server = createServer(address.getHostAddress(), arguments.port(), configs, poller, arguments.password());
@@ -122,7 +172,7 @@ public class RSStoWebhookMain
                     server.start();
                     poller.start();
                     System.out.println("RSS to Webhook admin: http://" + arguments.bindAddress() + ":" + arguments.port() + "/");
-                    System.out.println("Configuration: " + arguments.configFile().toAbsolutePath());
+                    System.out.println("Configuration directory: " + arguments.configDirectory().toAbsolutePath());
                     if (arguments.password() == null)
                         System.out.println("Local admin access is not password protected; use --password to protect it.");
                     server.join();

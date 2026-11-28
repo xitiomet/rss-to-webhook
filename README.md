@@ -12,9 +12,12 @@ webhook endpoints. An embedded Jetty server provides the configuration interface
 
 Open **http://127.0.0.1:28215/** and enter the supplied password on the sign-in
 page. Use the tabs to add feed URLs and webhook URLs and set polling intervals.
-Edits remain in place when switching tabs; **Save configuration** saves both lists.
-All enabled webhooks receive entries from all enabled feeds. The **Delivery status**
-tab shows fetch errors, known entry counts, and pending delivery failures.
+Feeds added through the interface are named from their RSS/Atom title when available;
+names can be edited, and a failed title lookup does not prevent saving. Choose the
+feeds for each webhook using their names (or URLs for unnamed feeds). Feed icons
+appear beside these choices when available. Edits remain in place when switching
+tabs; **Save configuration** saves both lists. The **Delivery status** tab shows
+fetch errors, known entry counts, and pending delivery failures.
 The **Imported entries** tab lists saved entries (including the initial baseline),
 with feed filtering, pagination, and expandable JSON payloads. Select a configured
 **Test endpoint** and use an entry's **Test send** button to send it immediately.
@@ -26,15 +29,23 @@ number, duration, and delivery ID. Filter by endpoint or show only failures.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `-p`, `--port <port>` | `28215` | Jetty HTTP port (1–65535) |
-| `-f`, `--config-file <path>` | `.rss-to-webhook.json` | Persistent JSON configuration (see below) |
+| `-d`, `--config-dir <path>` | `.rss-to-webhook/` | Directory for configuration, state, logs, and icons |
 | `--password <password>` | none | Require this password on the admin sign-in page; protects the UI and API |
 | `--bind-address <address>` | `127.0.0.1` | Listen address; non-loopback addresses require a password |
 | `-?`, `--help` | | Show usage |
 
-Without `--config-file`, the configuration is `.rss-to-webhook.json` in the directory
-the program was launched from. If that directory is not writable, it falls back to
-`.rss-to-webhook.json` in the user's home directory. The startup output prints the
-file in use.
+Without `--config-dir`, the directory is `.rss-to-webhook/` inside the launch
+directory. If it cannot be written there, the default is `.rss-to-webhook/` in
+the user's home directory. Startup prints the directory in use. It contains
+`rss-to-webhook.json`, its state and log files, and `res/` for feed icons.
+
+On the first default-directory launch, an existing `.rss-to-webhook.json` and its
+state/log sidecars are copied into the new directory without deleting the old
+files. Existing new configuration is never overwritten. The old `--config-file`
+option is no longer supported. For a previously customized file, copy it into
+your chosen directory as `rss-to-webhook.json`, and copy its `.state.json` and
+`.log.json` sidecars as `rss-to-webhook.json.state.json` and
+`rss-to-webhook.json.log.json` before starting with `--config-dir`.
 
 Jetty informational messages are hidden by default; warnings and errors remain
 visible. When running the JAR, restore Jetty's informational logs for troubleshooting
@@ -84,6 +95,7 @@ saved atomically by the web interface:
   "feeds": [
     {
       "url": "https://example.org/feed.xml",
+      "name": "Example news",
       "intervalSeconds": 900,
       "enabled": true
     }
@@ -91,7 +103,8 @@ saved atomically by the web interface:
   "webhooks": [
     {
       "url": "https://example.org/webhook",
-      "enabled": true
+      "enabled": true,
+      "feedUrls": ["https://example.org/feed.xml"]
     }
   ]
 }
@@ -103,13 +116,22 @@ maximum**. Omitted `enabled` fields default to `true`. Invalid configurations ar
 rejected without replacing the saved configuration. Manual file edits require a
 restart; web interface changes are picked up automatically.
 
+Feed names are optional and do not affect routing; URLs identify feeds. When
+`feedUrls` is omitted, a webhook receives all enabled feeds, including feeds
+added later, preserving the behavior of older configurations. An explicit array
+selects only the listed configured feed URLs; an empty array selects none. Each
+selected URL must be unique and match a configured feed. Renaming a feed keeps
+its selections; changing its URL is treated as removing the old feed and adding
+a new one.
+
 * The **first successful scan** of a feed records its current entries without
   sending them. Later unseen entries are sent; adding a webhook does not backfill.
 * Imported payloads are retained in the state file and available after restart.
   They preserve the entry as first imported; later edits with the same ID do not
   replace the saved payload. Removing a feed also removes its imported history.
 * Manual test sends use the same JSON payload and report the receiver's HTTP
-  result immediately. They do not modify deduplication or automatic delivery queues,
+  result immediately, even when the feed is not selected for that endpoint.
+  They do not modify deduplication or automatic delivery queues,
   and are not retried automatically. Each test has a fresh `X-RSS-Delivery-ID`
   prefixed with `test-` and an `X-RSS-Test: true` header.
 * RSS and Atom are normalized using ROME. GUID/Atom ID, then link, then a content
@@ -120,6 +142,12 @@ restart; web interface changes are picked up automatically.
 * Requests have a 10-second connection timeout and 30-second total timeout.
   Feed responses are limited to 5 MiB; webhook responses to 64 KiB. XML DTDs and
   external entities are disabled. HTML content is preserved as **strings**, not rendered.
+* Feed icons are fetched in the background, first from `favicon.ico` alongside
+  the feed URL and then from the domain root if needed. The best available icon
+  frame is converted to a 128×128 PNG in `res/`; images are limited to 2 MiB.
+  Missing or invalid icons do not stop polling or delivery. Failed lookups are
+  logged and retried after 24 hours; deleting a cached PNG allows it to be fetched
+  again. Icon files are accessible only to authenticated administrators.
 * Entries are queued durably **before** sending. Each endpoint is retried
   independently on network errors or non-2xx responses, with exponential backoff
   from 30 seconds to one hour. Webhook redirects are not followed.
@@ -127,20 +155,23 @@ restart; web interface changes are picked up automatically.
   state is saved can cause a duplicate. Receivers can deduplicate using the stable
   `X-RSS-Delivery-ID` header. A 2xx response acknowledges delivery.
 * Disabling a feed stops its polling and pauses its queued deliveries. Disabling an
-  endpoint pauses its queue. Removing a feed/endpoint discards its pending deliveries;
+  endpoint or deselecting a feed for it pauses the affected queued deliveries until
+  re-enabled or reselected. Removing a feed/endpoint discards its pending deliveries;
   removing a feed also removes its baseline. Re-adding it starts a fresh baseline.
-  Entries discovered while no endpoints are enabled are recorded, not backfilled.
+  Entries discovered while an endpoint is disabled or has not selected the feed
+  are recorded, not backfilled when it is enabled or selected.
 * Polling and delivery share one background worker, with at most 20 delivery
   attempts per pass. Slow endpoints may delay scans; configured intervals are a
   minimum spacing, not a real-time schedule.
 
-State is stored beside the config in **`<config-file>.state.json`**, retaining known
-entry fingerprints and payload history, conditional request headers, scheduled scans, and pending
-deliveries across restarts. Back up **both** files and run only one instance per
+State is stored in **`rss-to-webhook.json.state.json`** in the configuration
+directory, retaining known entry fingerprints and payload history, conditional
+request headers, scheduled scans, and pending deliveries across restarts. Back up
+the configuration directory and run only one instance per
 configuration. Corrupt files fail startup rather than silently resetting state.
 History and persistent failures are retained, so state can grow over time.
-The webhook log is kept separately in **`<config-file>.log.json`** (the most recent
-500 calls); an unreadable log is ignored at startup rather than blocking it.
+The webhook log is kept separately in **`rss-to-webhook.json.log.json`** (the
+most recent 500 calls); an unreadable log is ignored at startup rather than blocking it.
 Passwords are never written to either file.
 
 ### Webhook payload
@@ -172,7 +203,12 @@ returned `rsswh_session` cookie; `POST /logout` ends the session. The authentica
 API supports:
 
 * `GET /api/config` and `PUT /api/config` to read/save configuration.
-* `GET /api/status` for polling/delivery status.
+* `POST /api/feed-title` with `{"url":"<feed URL>"}` to look up a feed's title
+  without adding it. It returns `{"title":"..."}` (an empty string if no title);
+  fetch or parse failures return HTTP 502. The same feed timeout, size limit, and
+  XML protections apply as for polling.
+* `GET /api/status` for polling/delivery status; `feedIcons` maps feed URLs to
+  relative resource paths for cached icons.
 * `GET /api/entries?offset=0&limit=20&feedUrl=...` for imported entries. The optional
   `feedUrl` filter is an exact match; limit defaults to 50 and is capped at 100.
   Responses contain `entries`, `total`, `offset`, and `limit`; each entry contains
@@ -202,3 +238,6 @@ java -jar target/rss-to-webhook-1.0.jar
 `mvn package` retains the project's platform-specific GraalVM native image and
 installer builds, requiring their native toolchains. Source launchers (`run.sh`
 and `run.cmd`) compile and run without building the native installers.
+
+Icon decoding uses TwelveMonkeys ImageIO under its
+[BSD 3-Clause license](src/main/resources/META-INF/LICENSE-TwelveMonkeys.txt).

@@ -52,6 +52,10 @@ class AdminServletTest
                 for (String path : new String[] { "/style.css", "/login.js" })
                     assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + path)).build(),
                         HttpResponse.BodyHandlers.ofString()).statusCode(), "Sign-in page assets must be public");
+                HttpResponse<String> license = client.send(HttpRequest.newBuilder(URI.create(base + "/twelvemonkeys-license.txt")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, license.statusCode());
+                assertTrue(license.body().contains("Copyright (c) 2008-2020, Harald Kuhr"));
                 HttpResponse<byte[]> favicon = client.send(HttpRequest.newBuilder(URI.create(base + "/favicon.ico")).build(),
                     HttpResponse.BodyHandlers.ofByteArray());
                 assertEquals(200, favicon.statusCode(), "The favicon must be available before sign-in");
@@ -97,12 +101,17 @@ class AdminServletTest
                 assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + "/app.js"))
                     .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
                 String valid = """
-                    {"feeds":[{"url":"https://example.org/rss","intervalSeconds":120}],
-                     "webhooks":[{"url":"https://example.org/hook"}]}
+                    {"feeds":[{"url":"https://example.org/rss","name":"News","intervalSeconds":120}],
+                     "webhooks":[{"url":"https://example.org/hook","feedUrls":["https://example.org/rss"]}]}
                     """;
                 HttpResponse<String> saved = put(client, base, auth, valid, base, "application/json");
                 assertEquals(200, saved.statusCode());
-                assertEquals(120, new ConfigStore(file).get().feeds().getFirst().intervalSeconds());
+                AppConfig stored = new ConfigStore(file).get();
+                assertEquals(120, stored.feeds().getFirst().intervalSeconds());
+                assertEquals("News", stored.feeds().getFirst().name());
+                assertEquals(java.util.List.of("https://example.org/rss"), stored.webhooks().getFirst().feedUrls());
+                assertEquals(JsonFiles.JSON.readTree(valid).get("webhooks").get(0).get("feedUrls"),
+                    JsonFiles.JSON.readTree(saved.body()).get("webhooks").get(0).get("feedUrls"));
                 assertFalse(Files.readString(file).contains("test-password"));
                 assertEquals(403, put(client, base, auth, valid, "http://other.example", "application/json").statusCode());
                 HttpResponse<String> proxied = client.send(HttpRequest.newBuilder(URI.create(base + "/api/config"))
@@ -113,6 +122,9 @@ class AdminServletTest
                 assertEquals(200, proxied.statusCode(), "HTTPS reverse proxy origin must be accepted");
                 assertEquals(415, put(client, base, auth, valid, base, "text/plain").statusCode());
                 assertEquals(400, put(client, base, auth, valid.replace("120", "59"), base, "application/json").statusCode());
+                assertEquals(400, put(client, base, auth, valid.replace(
+                    "\"feedUrls\":[\"https://example.org/rss\"]", "\"feedUrls\":[\"https://example.org/unknown\"]"),
+                    base, "application/json").statusCode());
                 assertEquals(400, put(client, base, auth, "{", base, "application/json").statusCode());
                 assertEquals(400, put(client, base, auth, valid + " {}", base, "application/json").statusCode());
                 assertEquals(120, config.get().feeds().getFirst().intervalSeconds(), "Rejected updates must preserve configuration");
@@ -198,6 +210,115 @@ class AdminServletTest
         }
     }
 
+    @Test
+    void feedTitleLookupHandlesEmptyFeedsValidationAndFailures() throws Exception
+    {
+        try (FeedPollerTest.Fixtures fixtures = new FeedPollerTest.Fixtures();
+             HttpClient client = HttpClient.newHttpClient())
+        {
+            fixtures.server.createContext("/empty-rss", exchange -> FeedPollerTest.Fixtures.respond(exchange, 200,
+                "<rss version=\"2.0\"><channel><title>  PayPal Status - Event History  </title>"
+                    + "<link>https://example.org/</link><description>Status</description></channel></rss>"));
+            fixtures.server.createContext("/empty-atom", exchange -> FeedPollerTest.Fixtures.respond(exchange, 200,
+                "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Atom &amp; News</title>"
+                    + "<id>urn:feed</id><updated>2026-01-01T00:00:00Z</updated></feed>"));
+            fixtures.server.createContext("/untitled", exchange -> FeedPollerTest.Fixtures.respond(exchange, 200,
+                "<rss version=\"2.0\"><channel><link>https://example.org/</link><description>News</description></channel></rss>"));
+            fixtures.server.createContext("/unavailable", exchange -> FeedPollerTest.Fixtures.respond(exchange, 503, ""));
+            fixtures.server.createContext("/unsafe", exchange -> FeedPollerTest.Fixtures.respond(exchange, 200,
+                "<!DOCTYPE rss [<!ENTITY bad SYSTEM 'file:///does-not-exist'>]><rss>&bad;</rss>"));
+            ConfigStore config = new ConfigStore(directory.resolve("title.json"));
+            try (FeedPoller poller = new FeedPoller(config))
+            {
+                Server server = RSStoWebhookMain.createServer("127.0.0.1", 0, config, poller, "pw");
+                try
+                {
+                    server.start();
+                    String base = "http://127.0.0.1:" + ((ServerConnector) server.getConnectors()[0]).getLocalPort();
+                    String body = JsonFiles.JSON.createObjectNode().put("url", fixtures.url("/empty-rss")).toString();
+                    assertEquals(401, client.send(HttpRequest.newBuilder(URI.create(base + "/api/feed-title"))
+                        .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                        HttpResponse.BodyHandlers.ofString()).statusCode());
+                    String auth = login(client, base, "pw").headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
+                    for (String[] sample : new String[][] {
+                        {"/empty-rss", "PayPal Status - Event History"}, {"/empty-atom", "Atom & News"}, {"/untitled", ""}
+                    })
+                    {
+                        String json = JsonFiles.JSON.createObjectNode().put("url", fixtures.url(sample[0])).toString();
+                        HttpResponse<String> result = postTitle(client, base, auth, json, base);
+                        assertEquals(200, result.statusCode(), sample[0] + ": " + result.body());
+                        assertEquals(sample[1], JsonFiles.JSON.readTree(result.body()).get("title").asText());
+                    }
+                    for (String invalid : new String[] {
+                        "{}", "{\"url\":123}", "{\"url\":\"file:///tmp/feed\"}",
+                        "{\"url\":\"http://user:pass@example.org/feed\"}",
+                        "{\"url\":\"https://example.org/feed#fragment\"}",
+                        "{\"url\":\"https://example.org/feed\",\"extra\":true}"
+                    })
+                        assertEquals(400, postTitle(client, base, auth, invalid, base).statusCode(), invalid);
+                    assertEquals(403, postTitle(client, base, auth, body, "http://other.example").statusCode());
+                    for (String path : new String[] { "/unavailable", "/unsafe" })
+                    {
+                        String json = JsonFiles.JSON.createObjectNode().put("url", fixtures.url(path)).toString();
+                        HttpResponse<String> failure = postTitle(client, base, auth, json, base);
+                        assertEquals(502, failure.statusCode(), path);
+                        assertTrue(JsonFiles.JSON.readTree(failure.body()).get("error").asText().contains("Unable to look up feed title"));
+                    }
+                    assertTrue(config.get().feeds().isEmpty(), "Previewing a title must not modify the configuration");
+                    assertEquals(0, poller.status().get("feeds").size(), "Previewing a title must not initialize a feed");
+                }
+                finally
+                {
+                    server.stop();
+                }
+            }
+        }
+    }
+
+    @Test
+    void cachedFeedIconsAreExposedOnlyToAuthenticatedUsers() throws Exception
+    {
+        ConfigStore config = new ConfigStore(directory.resolve("icon-api.json"));
+        String feedUrl = "https://example.org/feed";
+        config.save(new AppConfig(java.util.List.of(new AppConfig.Feed(feedUrl, "News", 60, false)), java.util.List.of()));
+        String filename = FeedReader.hash(feedUrl) + ".png";
+        byte[] image;
+        try (var source = AdminServlet.class.getResourceAsStream("/icon-64.png"))
+        {
+            assertNotNull(source);
+            image = source.readAllBytes();
+        }
+        Files.write(config.resourceDirectory().resolve(filename), image);
+        try (FeedPoller poller = new FeedPoller(config); HttpClient client = HttpClient.newHttpClient())
+        {
+            Server server = RSStoWebhookMain.createServer("127.0.0.1", 0, config, poller, "pw");
+            try
+            {
+                server.start();
+                String base = "http://127.0.0.1:" + ((ServerConnector) server.getConnectors()[0]).getLocalPort();
+                String path = "/res/" + filename;
+                assertEquals(401, client.send(HttpRequest.newBuilder(URI.create(base + path)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray()).statusCode());
+                String auth = login(client, base, "pw").headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
+                HttpResponse<byte[]> icon = client.send(HttpRequest.newBuilder(URI.create(base + path))
+                    .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(200, icon.statusCode());
+                assertEquals("image/png", icon.headers().firstValue("Content-Type").orElseThrow());
+                assertArrayEquals(image, icon.body());
+                HttpResponse<String> status = client.send(HttpRequest.newBuilder(URI.create(base + "/api/status"))
+                    .header("Cookie", auth).build(), HttpResponse.BodyHandlers.ofString());
+                assertEquals("res/" + filename, JsonFiles.JSON.readTree(status.body()).get("feedIcons").get(feedUrl).asText());
+                for (String bad : new String[] { "/res/not-a-hash.png", "/res/" + "0".repeat(64) + ".png" })
+                    assertEquals(404, client.send(HttpRequest.newBuilder(URI.create(base + bad)).header("Cookie", auth).build(),
+                        HttpResponse.BodyHandlers.ofString()).statusCode());
+            }
+            finally
+            {
+                server.stop();
+            }
+        }
+    }
+
     private static void assertTabMarkup(String html)
     {
         assertEquals(1, Pattern.compile("role=\"tablist\"").matcher(html).results().count());
@@ -242,6 +363,13 @@ class AdminServletTest
             .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    private static HttpResponse<String> postTitle(HttpClient client, String base, String auth, String body, String origin) throws Exception
+    {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/feed-title"))
+            .header("Cookie", auth).header("Origin", origin).header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     private static HttpResponse<String> put(HttpClient client, String base, String auth, String body,
         String origin, String contentType) throws Exception
     {
@@ -251,29 +379,73 @@ class AdminServletTest
     }
 
     @Test
+    void feedNamesAndWebhookSelectionsValidateAndRoundTrip() throws Exception
+    {
+        AppConfig legacy = AppConfig.parse(JsonFiles.JSON.readTree("""
+            {"feeds":[{"url":"https://example.org/one"}],"webhooks":[{"url":"https://example.org/hook"}]}
+            """));
+        assertEquals("", legacy.feeds().getFirst().name());
+        assertTrue(legacy.webhooks().getFirst().receives("https://example.org/one"));
+        assertTrue(legacy.webhooks().getFirst().receives("https://example.org/new"),
+            "Legacy endpoints must continue receiving feeds added later");
+        assertFalse(legacy.toJson().get("webhooks").get(0).has("feedUrls"));
+        assertEquals(legacy, AppConfig.parse(legacy.toJson()));
+
+        AppConfig selected = AppConfig.parse(JsonFiles.JSON.readTree("""
+            {"feeds":[{"url":"https://example.org/one","name":"  News  "},
+                      {"url":"https://example.org/two","name":""}],
+             "webhooks":[{"url":"https://example.org/hook","feedUrls":["https://example.org/one"]},
+                         {"url":"https://example.org/none","feedUrls":[]}]}
+            """));
+        assertEquals("News", selected.feeds().getFirst().name());
+        assertTrue(selected.webhooks().get(0).receives("https://example.org/one"));
+        assertFalse(selected.webhooks().get(0).receives("https://example.org/two"));
+        assertFalse(selected.webhooks().get(1).receives("https://example.org/one"));
+        assertEquals(selected, AppConfig.parse(selected.toJson()));
+
+        for (String invalid : new String[] {
+            "{\"feeds\":[{\"url\":\"https://example.org/one\",\"name\":null}],\"webhooks\":[]}",
+            "{\"feeds\":[],\"webhooks\":[{\"url\":\"https://example.org/hook\",\"feedUrls\":null}]}",
+            "{\"feeds\":[],\"webhooks\":[{\"url\":\"https://example.org/hook\",\"feedUrls\":[42]}]}",
+            "{\"feeds\":[],\"webhooks\":[{\"url\":\"https://example.org/hook\",\"feedUrls\":[\"https://example.org/missing\"]}]}",
+            "{\"feeds\":[{\"url\":\"https://example.org/one\"}],\"webhooks\":[{\"url\":\"https://example.org/hook\","
+                + "\"feedUrls\":[\"https://example.org/one\",\"https://example.org/one\"]}]}"
+        })
+            assertThrows(IllegalArgumentException.class, () -> AppConfig.parse(JsonFiles.JSON.readTree(invalid)), invalid);
+    }
+
+    @Test
     void cliAliasesAndConfigurationValidation() throws Exception
     {
-        var arguments = RSStoWebhookMain.parseArguments(new String[] { "-p", "9090", "-f", "custom.json", "--password", "pw" });
+        var arguments = RSStoWebhookMain.parseArguments(new String[] { "-p", "9090", "-d", "custom-dir", "--password", "pw" });
         assertEquals(9090, arguments.port());
-        assertEquals(Path.of("custom.json"), arguments.configFile());
+        assertEquals(Path.of("custom-dir"), arguments.configDirectory());
+        assertFalse(arguments.defaultDirectory());
         assertEquals("pw", arguments.password());
         assertEquals("127.0.0.1", arguments.bindAddress());
-        var longArguments = RSStoWebhookMain.parseArguments(new String[] { "--port", "9091", "--config-file", "other.json" });
+        var longArguments = RSStoWebhookMain.parseArguments(new String[] { "--port", "9091", "--config-dir", "other-dir" });
         assertEquals(9091, longArguments.port());
-        assertEquals(Path.of("other.json"), longArguments.configFile());
+        assertEquals(Path.of("other-dir"), longArguments.configDirectory());
         assertTrue(RSStoWebhookMain.parseArguments(new String[] { "--help" }).help());
         var defaults = RSStoWebhookMain.parseArguments(new String[0]);
         assertEquals(28215, defaults.port());
-        assertEquals(Path.of("").toAbsolutePath().resolve(".rss-to-webhook.json"), defaults.configFile());
+        assertEquals(Path.of("").toAbsolutePath().resolve(".rss-to-webhook"), defaults.configDirectory());
+        assertTrue(defaults.defaultDirectory());
         Path launch = Files.createDirectories(directory.resolve("launch"));
         Path home = Files.createDirectories(directory.resolve("home"));
-        assertEquals(launch.resolve(".rss-to-webhook.json"), RSStoWebhookMain.defaultConfigFile(launch, home));
+        assertEquals(launch.resolve(".rss-to-webhook"), RSStoWebhookMain.defaultConfigDirectory(launch, home));
         try (var probes = Files.list(launch))
         {
             assertEquals(0, probes.count(), "Writability probe must not leave files behind");
         }
-        assertEquals(home.resolve(".rss-to-webhook.json"),
-            RSStoWebhookMain.defaultConfigFile(directory.resolve("missing-or-unwritable"), home));
+        assertEquals(home.resolve(".rss-to-webhook"),
+            RSStoWebhookMain.defaultConfigDirectory(directory.resolve("missing-or-unwritable"), home));
+        Files.writeString(launch.resolve(".rss-to-webhook"), "not a directory");
+        assertEquals(home.resolve(".rss-to-webhook"), RSStoWebhookMain.defaultConfigDirectory(launch, home));
+        assertThrows(org.apache.commons.cli.ParseException.class,
+            () -> RSStoWebhookMain.parseArguments(new String[] { "--config-dir", "" }));
+        assertThrows(org.apache.commons.cli.ParseException.class,
+            () -> RSStoWebhookMain.parseArguments(new String[] { "--config-file", "old.json" }));
         assertThrows(org.apache.commons.cli.ParseException.class,
             () -> RSStoWebhookMain.parseArguments(new String[] { "-p", "0" }));
         assertThrows(org.apache.commons.cli.ParseException.class,
@@ -287,5 +459,43 @@ class AdminServletTest
             "{\"feeds\":[],\"webhooks\":[{\"url\":\"https://example.org\",\"enabled\":\"false\"}]}"
         })
             assertThrows(IllegalArgumentException.class, () -> AppConfig.parse(JsonFiles.JSON.readTree(bad)), bad);
+    }
+
+    @Test
+    void defaultDirectoryMigratesLegacyFilesWithoutOverwritingThem() throws Exception
+    {
+        Path launch = Files.createDirectories(directory.resolve("old-launch"));
+        Path legacy = launch.resolve(".rss-to-webhook.json");
+        JsonFiles.write(legacy, JsonFiles.JSON.readTree("""
+            {"feeds":[{"url":"https://example.org/feed"}],"webhooks":[{"url":"https://example.org/hook"}]}
+            """));
+        Path oldState = launch.resolve(".rss-to-webhook.json.state.json");
+        Path oldLog = launch.resolve(".rss-to-webhook.json.log.json");
+        JsonFiles.write(oldState, JsonFiles.JSON.readTree("{\"feeds\":{},\"pending\":[]}"));
+        JsonFiles.write(oldLog, JsonFiles.JSON.readTree("[]"));
+        Path target = launch.resolve(".rss-to-webhook");
+        RSStoWebhookMain.migrateDefaultConfig(target);
+        Path newConfig = target.resolve("rss-to-webhook.json");
+        assertEquals(Files.readString(legacy), Files.readString(newConfig));
+        assertEquals(Files.readString(oldState), Files.readString(target.resolve("rss-to-webhook.json.state.json")));
+        assertEquals(Files.readString(oldLog), Files.readString(target.resolve("rss-to-webhook.json.log.json")));
+        ConfigStore migrated = new ConfigStore(newConfig);
+        try (FeedPoller poller = new FeedPoller(migrated))
+        {
+            assertEquals(1, migrated.get().feeds().size());
+            assertEquals(0, poller.status().get("pendingCount").asInt());
+        }
+        Files.writeString(legacy, "changed old file");
+        RSStoWebhookMain.migrateDefaultConfig(target);
+        assertEquals(1, new ConfigStore(newConfig).get().feeds().size(), "Existing new configuration must win");
+
+        Path conflictLaunch = Files.createDirectories(directory.resolve("conflict-launch"));
+        Files.copy(oldState, conflictLaunch.resolve(".rss-to-webhook.json.state.json"));
+        Files.writeString(conflictLaunch.resolve(".rss-to-webhook.json"), "{}");
+        Path conflictDirectory = Files.createDirectories(conflictLaunch.resolve(".rss-to-webhook"));
+        Files.writeString(conflictDirectory.resolve("rss-to-webhook.json.state.json"), "different state");
+        assertThrows(java.io.IOException.class, () -> RSStoWebhookMain.migrateDefaultConfig(conflictDirectory));
+        assertFalse(Files.exists(conflictDirectory.resolve("rss-to-webhook.json")));
+        assertEquals("different state", Files.readString(conflictDirectory.resolve("rss-to-webhook.json.state.json")));
     }
 }

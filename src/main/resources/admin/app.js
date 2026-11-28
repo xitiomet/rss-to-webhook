@@ -6,6 +6,9 @@ const message = document.getElementById('message');
 const configuration = document.getElementById('configuration');
 const saveButton = document.getElementById('save');
 const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+const webhookSelections = new WeakMap();
+const feedTitleLookups = new WeakMap();
+let feedIcons = {};
 let loaded = false;
 let entryOffset = 0;
 const entryLimit = 20;
@@ -70,7 +73,13 @@ function input(labelText, type, value, className) {
 
 function addRow(container, item, isFeed) {
     const row = document.createElement('div');
-    row.className = 'row';
+    row.className = isFeed ? 'row feed-row' : 'row webhook-row';
+    if (isFeed) {
+        const name = input('Feed name', 'text', item.name || '', 'feed-name');
+        name.className = 'name-field';
+        name.querySelector('input').placeholder = 'Optional';
+        row.append(name);
+    }
     const url = input(isFeed ? 'Feed URL' : 'Webhook URL', 'url', item.url || '', 'url');
     url.querySelector('input').required = true;
     url.className = 'url-field';
@@ -92,15 +101,210 @@ function addRow(container, item, isFeed) {
     remove.className = 'remove';
     remove.textContent = 'Remove';
     remove.setAttribute('aria-label', isFeed ? 'Remove feed' : 'Remove webhook');
-    remove.addEventListener('click', () => row.remove());
+    remove.addEventListener('click', () => {
+        if (isFeed) cancelFeedTitle(row);
+        row.remove();
+        if (isFeed) updateFeedChoices();
+    });
     row.append(remove);
+    if (isFeed) {
+        const notice = document.createElement('p');
+        notice.className = 'feed-title-status';
+        notice.setAttribute('role', 'status');
+        notice.hidden = true;
+        row.append(notice);
+        const state = { manual: Boolean(item.url || item.name), url: null, promise: null, controller: null, autoName: null, version: 0 };
+        feedTitleLookups.set(row, state);
+        const name = row.querySelector('.feed-name');
+        const address = row.querySelector('.url');
+        name.addEventListener('input', () => {
+            state.manual = true;
+            cancelFeedTitle(row);
+        });
+        address.addEventListener('input', () => {
+            if (!state.manual && state.url && state.url !== address.value.trim()) {
+                if (state.autoName !== null && name.value === state.autoName) name.value = '';
+                state.autoName = null;
+                cancelFeedTitle(row);
+            }
+        });
+        address.addEventListener('change', () => { lookupFeedTitle(row); });
+    } else {
+        const selected = new Set(Array.from(feeds.children).filter(feed =>
+            item.feedUrls?.includes(feed.querySelector('.url').value.trim())));
+        webhookSelections.set(row, { all: item.feedUrls === undefined, feeds: selected });
+        const selection = document.createElement('fieldset');
+        selection.className = 'feed-selection';
+        row.append(selection);
+    }
     container.append(row);
+    updateFeedChoices();
+}
+
+function titleMessage(row, text, error = false) {
+    const notice = row.querySelector('.feed-title-status');
+    notice.textContent = text;
+    notice.className = error ? 'feed-title-status error' : 'feed-title-status';
+    notice.hidden = !text;
+}
+
+function cancelFeedTitle(row) {
+    const state = feedTitleLookups.get(row);
+    state.version++;
+    state.controller?.abort();
+    state.controller = null;
+    state.url = null;
+    state.promise = null;
+    titleMessage(row, '');
+}
+
+function lookupFeedTitle(row) {
+    const state = feedTitleLookups.get(row);
+    const address = row.querySelector('.url');
+    const url = address.value.trim();
+    if (state.manual || !url || !address.checkValidity()) return Promise.resolve();
+    if (state.url === url && state.promise) return state.promise;
+    state.url = url;
+    const version = ++state.version;
+    const controller = new AbortController();
+    state.controller = controller;
+    titleMessage(row, 'Looking up feed title...');
+    state.promise = (async () => {
+        try {
+            const result = await api('api/feed-title', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url }),
+                signal: controller.signal
+            });
+            if (state.version !== version || !row.isConnected || state.manual || address.value.trim() !== url) return;
+            if (result.title) {
+                row.querySelector('.feed-name').value = result.title;
+                state.autoName = result.title;
+                titleMessage(row, 'Name set from feed title.');
+                updateFeedChoices();
+            } else {
+                titleMessage(row, 'This feed has no title. Enter a name if desired.');
+            }
+        } catch (error) {
+            if (error.name === 'AbortError' || state.version !== version || !row.isConnected) return;
+            titleMessage(row, `${error.message}. You can enter a name or save without one.`, true);
+        }
+    })();
+    return state.promise;
+}
+
+function updateFeedChoices() {
+    const feedRows = Array.from(feeds.children);
+    const currentFeeds = new Set(feedRows);
+    for (const row of webhooks.children) {
+        const selection = webhookSelections.get(row);
+        for (const feed of selection.feeds) {
+            if (!currentFeeds.has(feed)) selection.feeds.delete(feed);
+        }
+        const group = row.querySelector('.feed-selection');
+        group.replaceChildren();
+        const legend = document.createElement('legend');
+        legend.textContent = 'Feeds for this endpoint';
+        group.append(legend);
+
+        const allLabel = document.createElement('label');
+        allLabel.className = 'feed-choice all-feeds';
+        const all = document.createElement('input');
+        all.type = 'checkbox';
+        all.checked = selection.all;
+        allLabel.append(all, document.createTextNode('All feeds, including feeds added later'));
+        group.append(allLabel);
+
+        const choices = document.createElement('div');
+        choices.className = 'feed-choices';
+        for (const feed of feedRows) {
+            const label = document.createElement('label');
+            label.className = 'feed-choice';
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.checked = selection.all || selection.feeds.has(feed);
+            const description = document.createElement('span');
+            const name = feed.querySelector('.feed-name').value.trim();
+            const url = feed.querySelector('.url').value.trim();
+            description.textContent = name || url || 'New feed (enter a URL)';
+            if (!feed.querySelector('.enabled').checked)
+                description.append(document.createTextNode(' (disabled)'));
+            if (name && url) {
+                const address = document.createElement('small');
+                address.textContent = url;
+                description.append(address);
+            }
+            checkbox.addEventListener('change', () => {
+                if (selection.all) {
+                    selection.all = false;
+                    selection.feeds = new Set(feedRows);
+                    all.checked = false;
+                }
+                if (checkbox.checked) selection.feeds.add(feed);
+                else selection.feeds.delete(feed);
+            });
+            label.append(checkbox, description);
+            updateFeedIcon(label, url);
+            choices.append(label);
+        }
+        if (!feedRows.length) {
+            const empty = document.createElement('p');
+            empty.className = 'feed-selection-note';
+            empty.textContent = 'Add feeds on the RSS & Atom feeds tab to select them here.';
+            choices.append(empty);
+        }
+        all.addEventListener('change', () => {
+            selection.all = all.checked;
+            if (selection.all) {
+                selection.feeds.clear();
+                choices.querySelectorAll('input[type="checkbox"]').forEach(checkbox => { checkbox.checked = true; });
+            } else {
+                selection.feeds = new Set(feedRows);
+            }
+        });
+        group.append(choices);
+    }
+}
+
+function updateFeedIcon(label, url) {
+    const source = feedIcons[url];
+    const current = label.querySelector('.feed-icon');
+    if (current?.getAttribute('src') === source) return;
+    current?.remove();
+    if (source) {
+        const icon = document.createElement('img');
+        icon.className = 'feed-icon';
+        icon.alt = '';
+        icon.src = source;
+        label.insertBefore(icon, label.querySelector('span'));
+    }
+}
+
+function refreshFeedIcons(icons) {
+    feedIcons = icons;
+    const rows = Array.from(feeds.children);
+    for (const webhook of webhooks.children) {
+        webhook.querySelectorAll('.feed-choices label').forEach((label, index) => {
+            if (rows[index]) updateFeedIcon(label, rows[index].querySelector('.url').value.trim());
+        });
+    }
 }
 
 function readRows(container, isFeed) {
     return Array.from(container.children, row => {
         const item = { url: row.querySelector('.url').value.trim(), enabled: row.querySelector('.enabled').checked };
-        if (isFeed) item.intervalSeconds = Number(row.querySelector('.interval').value);
+        if (isFeed) {
+            item.name = row.querySelector('.feed-name').value.trim();
+            item.intervalSeconds = Number(row.querySelector('.interval').value);
+        } else {
+            const selection = webhookSelections.get(row);
+            if (!selection.all) {
+                item.feedUrls = Array.from(feeds.children)
+                    .filter(feed => selection.feeds.has(feed))
+                    .map(feed => feed.querySelector('.url').value.trim());
+            }
+        }
         return item;
     });
 }
@@ -108,6 +312,7 @@ function readRows(container, isFeed) {
 async function refreshStatus() {
     try {
         const data = await api('api/status');
+        refreshFeedIcons(data.feedIcons || {});
         document.getElementById('pending').textContent = `${data.pendingCount} queued deliveries`;
         const status = document.getElementById('status');
         status.replaceChildren();
@@ -139,7 +344,7 @@ function entryMessage(text, error = false) {
 }
 
 function updateEntryControls(config) {
-    function options(select, items, emptyLabel) {
+    function options(select, items, emptyLabel, useNames = false) {
         const selected = select.value;
         select.replaceChildren();
         const empty = document.createElement('option');
@@ -149,12 +354,13 @@ function updateEntryControls(config) {
         for (const item of items) {
             const option = document.createElement('option');
             option.value = item.url;
-            option.textContent = item.url + (item.enabled ? '' : ' (disabled)');
+            option.textContent = (useNames && item.name ? item.name : item.url) + (item.enabled ? '' : ' (disabled)');
+            option.title = item.url;
             select.append(option);
         }
         select.value = items.some(item => item.url === selected) ? selected : '';
     }
-    options(entryFeed, config.feeds, 'All feeds');
+    options(entryFeed, config.feeds, 'All feeds', true);
     options(testEndpoint, config.webhooks, config.webhooks.length ? 'Select an endpoint' : 'Configure an endpoint first');
     options(logEndpoint, config.webhooks, 'All endpoints');
 }
@@ -313,6 +519,7 @@ async function refreshEntries() {
 }
 
 entryFeed.addEventListener('change', () => { entryOffset = 0; refreshEntries(); });
+feeds.addEventListener('input', updateFeedChoices);
 document.getElementById('refresh-entries').addEventListener('click', refreshEntries);
 document.getElementById('previous-entries').addEventListener('click', () => {
     entryOffset = Math.max(0, entryOffset - entryLimit);
@@ -325,19 +532,30 @@ document.getElementById('next-entries').addEventListener('click', () => {
 document.getElementById('add-feed').addEventListener('click', () => addRow(feeds, {}, true));
 document.getElementById('add-webhook').addEventListener('click', () => addRow(webhooks, {}, false));
 document.getElementById('refresh').addEventListener('click', refreshStatus);
-configuration.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (!loaded) return;
+function focusInvalidField() {
     const invalid = configuration.querySelector(':invalid');
     if (invalid) {
         const panel = invalid.closest('[role="tabpanel"]');
         selectTab(document.getElementById(panel.getAttribute('aria-labelledby')));
         invalid.focus();
         invalid.reportValidity();
-        return;
     }
+    return Boolean(invalid);
+}
+
+configuration.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!loaded || focusInvalidField()) return;
     saveButton.disabled = true;
     try {
+        while (true) {
+            await Promise.all(Array.from(feeds.children, lookupFeedTitle));
+            if (focusInvalidField()) return;
+            if (Array.from(feeds.children).every(feed => {
+                const state = feedTitleLookups.get(feed);
+                return state.manual || state.url === feed.querySelector('.url').value.trim();
+            })) break;
+        }
         const config = await api('api/config', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },

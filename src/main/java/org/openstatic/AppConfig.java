@@ -13,8 +13,32 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 record AppConfig(List<Feed> feeds, List<Webhook> webhooks)
 {
     static final int DEFAULT_INTERVAL = 900;
-    record Feed(String url, int intervalSeconds, boolean enabled) {}
-    record Webhook(String url, boolean enabled) {}
+    record Feed(String url, String name, int intervalSeconds, boolean enabled)
+    {
+        Feed(String url, int intervalSeconds, boolean enabled)
+        {
+            this(url, "", intervalSeconds, enabled);
+        }
+    }
+
+    record Webhook(String url, boolean enabled, List<String> feedUrls)
+    {
+        Webhook
+        {
+            if (feedUrls != null)
+                feedUrls = List.copyOf(feedUrls);
+        }
+
+        Webhook(String url, boolean enabled)
+        {
+            this(url, enabled, null);
+        }
+
+        boolean receives(String feedUrl)
+        {
+            return feedUrls == null || feedUrls.contains(feedUrl);
+        }
+    }
 
     AppConfig
     {
@@ -36,28 +60,31 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks)
         for (JsonNode feed : array(root, "feeds"))
         {
             requireObject(feed, "Feed");
-            rejectUnknown(feed, Set.of("url", "intervalSeconds", "enabled"));
+            rejectUnknown(feed, Set.of("url", "name", "intervalSeconds", "enabled"));
             String url = url(feed);
             if (!feedUrls.add(url))
                 throw new IllegalArgumentException("Duplicate feed URL: " + url);
+            JsonNode name = feed.get("name");
+            if (name != null && !name.isTextual())
+                throw new IllegalArgumentException("Feed name must be a string");
             JsonNode interval = feed.get("intervalSeconds");
             if (interval != null && (!interval.isIntegralNumber() || !interval.canConvertToInt()))
                 throw new IllegalArgumentException("intervalSeconds must be an integer");
             int seconds = interval == null ? DEFAULT_INTERVAL : interval.intValue();
             if (seconds < 60 || seconds > 86400)
                 throw new IllegalArgumentException("Polling interval must be between 60 and 86400 seconds");
-            feeds.add(new Feed(url, seconds, enabled(feed)));
+            feeds.add(new Feed(url, name == null ? "" : name.textValue().trim(), seconds, enabled(feed)));
         }
         List<Webhook> webhooks = new ArrayList<>();
         Set<String> webhookUrls = new HashSet<>();
         for (JsonNode webhook : array(root, "webhooks"))
         {
             requireObject(webhook, "Webhook");
-            rejectUnknown(webhook, Set.of("url", "enabled"));
+            rejectUnknown(webhook, Set.of("url", "enabled", "feedUrls"));
             String url = url(webhook);
             if (!webhookUrls.add(url))
                 throw new IllegalArgumentException("Duplicate webhook URL: " + url);
-            webhooks.add(new Webhook(url, enabled(webhook)));
+            webhooks.add(new Webhook(url, enabled(webhook), selectedFeeds(webhook, feedUrls)));
         }
         return new AppConfig(feeds, webhooks);
     }
@@ -67,12 +94,42 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks)
         ObjectNode root = JsonFiles.JSON.createObjectNode();
         ArrayNode feedNodes = root.putArray("feeds");
         for (Feed feed : feeds)
-            feedNodes.addObject().put("url", feed.url()).put("intervalSeconds", feed.intervalSeconds())
+            feedNodes.addObject().put("url", feed.url()).put("name", feed.name()).put("intervalSeconds", feed.intervalSeconds())
                 .put("enabled", feed.enabled());
         ArrayNode webhookNodes = root.putArray("webhooks");
         for (Webhook webhook : webhooks)
-            webhookNodes.addObject().put("url", webhook.url()).put("enabled", webhook.enabled());
+        {
+            ObjectNode node = webhookNodes.addObject().put("url", webhook.url()).put("enabled", webhook.enabled());
+            if (webhook.feedUrls() != null)
+            {
+                ArrayNode selected = node.putArray("feedUrls");
+                webhook.feedUrls().forEach(selected::add);
+            }
+        }
         return root;
+    }
+
+    private static List<String> selectedFeeds(JsonNode webhook, Set<String> feedUrls)
+    {
+        JsonNode selected = webhook.get("feedUrls");
+        if (selected == null)
+            return null;
+        if (!selected.isArray())
+            throw new IllegalArgumentException("feedUrls must be an array of configured feed URLs");
+        List<String> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (JsonNode value : selected)
+        {
+            if (!value.isTextual())
+                throw new IllegalArgumentException("feedUrls must contain strings");
+            String url = value.textValue().trim();
+            if (!feedUrls.contains(url))
+                throw new IllegalArgumentException("Unknown feed URL in webhook: " + url);
+            if (!seen.add(url))
+                throw new IllegalArgumentException("Duplicate feed URL in webhook: " + url);
+            result.add(url);
+        }
+        return result;
     }
 
     private static JsonNode array(JsonNode root, String name)
@@ -102,7 +159,12 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks)
         JsonNode value = node.get("url");
         if (value == null || !value.isTextual())
             throw new IllegalArgumentException("url must be a string");
-        String url = value.textValue().trim();
+        return validateUrl(value.textValue());
+    }
+
+    static String validateUrl(String value)
+    {
+        String url = value.trim();
         URI uri;
         try
         {

@@ -2,8 +2,13 @@ package org.openstatic;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -11,6 +16,9 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -102,7 +110,11 @@ class FeedPollerTest
 
         static void respond(HttpExchange exchange, int status, String text) throws IOException
         {
-            byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+            respondBytes(exchange, status, text.getBytes(StandardCharsets.UTF_8));
+        }
+
+        static void respondBytes(HttpExchange exchange, int status, byte[] bytes) throws IOException
+        {
             exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
             if (bytes.length > 0) exchange.getResponseBody().write(bytes);
             exchange.close();
@@ -210,6 +222,99 @@ class FeedPollerTest
     }
 
     @Test
+    void webhookSelectionsRouteOnlyChosenFeedsAndLegacyWebhooksReceiveNewFeeds() throws Exception
+    {
+        try (Fixtures fixtures = new Fixtures())
+        {
+            String first = fixtures.url("/feed?source=first");
+            String second = fixtures.url("/feed?source=second");
+            String third = fixtures.url("/feed?source=third");
+            ConfigStore config = new ConfigStore(directory.resolve("routing.json"));
+            config.save(new AppConfig(List.of(new AppConfig.Feed(first, "First", 60, true),
+                    new AppConfig.Feed(second, "Second", 60, true)),
+                List.of(new AppConfig.Webhook(fixtures.url("/good"), true, List.of(first)),
+                    new AppConfig.Webhook(fixtures.url("/flaky"), true))));
+            TestClock clock = new TestClock();
+            fixtures.flakyStatus = 204;
+            try (FeedPoller poller = new FeedPoller(config, clock))
+            {
+                poller.tick();
+                fixtures.version = 2;
+                clock.advance(60);
+                poller.tick();
+                assertEquals(List.of(first), fixtures.good.stream().map(item -> item.get("feedUrl").asText()).toList());
+                assertEquals(List.of(first, second),
+                    fixtures.flaky.stream().map(item -> item.get("feedUrl").asText()).toList());
+
+                config.save(new AppConfig(List.of(new AppConfig.Feed(first, "Renamed", 60, true),
+                        new AppConfig.Feed(second, "Second", 60, true), new AppConfig.Feed(third, "Third", 60, true)),
+                    config.get().webhooks()));
+                poller.tick(); // Establish the new feed's baseline without sending it.
+                fixtures.version = 3;
+                clock.advance(60);
+                poller.tick();
+                assertEquals(List.of(first, first), fixtures.good.stream().map(item -> item.get("feedUrl").asText()).toList());
+                assertEquals(List.of(first, second, first, second, third),
+                    fixtures.flaky.stream().map(item -> item.get("feedUrl").asText()).toList());
+
+                config.save(new AppConfig(config.get().feeds(), List.of(
+                    new AppConfig.Webhook(fixtures.url("/good"), true, List.of(second)),
+                    new AppConfig.Webhook(fixtures.url("/flaky"), true, List.of()))));
+                assertEquals(config.get(), new ConfigStore(directory.resolve("routing.json")).get());
+                fixtures.version = 4;
+                clock.advance(60);
+                poller.tick();
+                assertEquals(List.of(first, first, second),
+                    fixtures.good.stream().map(item -> item.get("feedUrl").asText()).toList());
+                assertEquals(5, fixtures.flaky.size(), "An empty selection receives no automatic deliveries");
+
+                String firstEntry = poller.entries(0, 1, first).get("entries").get(0).get("id").asText();
+                poller.testSend(firstEntry, fixtures.url("/good"));
+                assertEquals(first, fixtures.good.getLast().get("feedUrl").asText(),
+                    "Explicit test sends remain available for unselected feeds");
+                assertEquals("true", fixtures.testFlags.getLast());
+            }
+        }
+    }
+
+    @Test
+    void deselectingFeedPausesQueuedRetriesUntilReselected() throws Exception
+    {
+        try (Fixtures fixtures = new Fixtures())
+        {
+            String feed = fixtures.url("/feed");
+            ConfigStore config = new ConfigStore(directory.resolve("paused-routing.json"));
+            config.save(new AppConfig(List.of(new AppConfig.Feed(feed, "News", 60, true)),
+                List.of(new AppConfig.Webhook(fixtures.url("/flaky"), true, List.of(feed)))));
+            TestClock clock = new TestClock();
+            try (FeedPoller poller = new FeedPoller(config, clock))
+            {
+                poller.tick();
+                fixtures.version = 2;
+                clock.advance(60);
+                poller.tick();
+                assertEquals(1, fixtures.flaky.size());
+                assertEquals(1, poller.status().get("pendingCount").asInt());
+
+                config.save(new AppConfig(config.get().feeds(),
+                    List.of(new AppConfig.Webhook(fixtures.url("/flaky"), true, List.of()))));
+                clock.advance(30);
+                poller.tick();
+                assertEquals(1, fixtures.flaky.size(), "A deselected feed must not be retried");
+                assertEquals(1, poller.status().get("pendingCount").asInt(), "The queued delivery remains paused");
+
+                fixtures.flakyStatus = 204;
+                config.save(new AppConfig(config.get().feeds(),
+                    List.of(new AppConfig.Webhook(fixtures.url("/flaky"), true, List.of(feed)))));
+                poller.tick();
+                assertEquals(2, fixtures.flaky.size());
+                assertEquals(fixtures.ids.get(0), fixtures.ids.get(1));
+                assertEquals(0, poller.status().get("pendingCount").asInt());
+            }
+        }
+    }
+
+    @Test
     void failedFeedDoesNotInitializeAndRetryAfterDelaysScans() throws Exception
     {
         try (Fixtures fixtures = new Fixtures())
@@ -288,6 +393,215 @@ class FeedPollerTest
         assertThrows(Exception.class, () -> FeedReader.parse("https://example.org",
             "<!DOCTYPE rss [<!ENTITY bad SYSTEM 'file:///does-not-exist'>]><rss>&bad;</rss>".getBytes(StandardCharsets.UTF_8)));
         assertThrows(Exception.class, () -> FeedReader.parse("https://example.org", "<html/>".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void feedTitleLookupUsesTheFeedResponseSizeLimit() throws Exception
+    {
+        try (Fixtures fixtures = new Fixtures())
+        {
+            String start = "<rss version=\"2.0\"><channel><title>At the limit</title>"
+                + "<link>https://example.org/</link><description>News</description>";
+            String end = "</channel></rss>";
+            String atLimit = start + " ".repeat(5 * 1024 * 1024 - start.length() - end.length()) + end;
+            fixtures.server.createContext("/at-limit", exchange -> Fixtures.respond(exchange, 200, atLimit));
+            fixtures.server.createContext("/over-limit", exchange -> Fixtures.respond(exchange, 200, atLimit + " "));
+            ConfigStore config = new ConfigStore(directory.resolve("title-limit.json"));
+            try (FeedPoller poller = new FeedPoller(config))
+            {
+                assertEquals("At the limit", poller.feedTitle(fixtures.url("/at-limit")));
+                assertThrows(Exception.class, () -> poller.feedTitle(fixtures.url("/over-limit")));
+            }
+        }
+    }
+
+    @Test
+    void feedIconsPreferNearbyAndFallBackToRootWithBestAvailableSize() throws Exception
+    {
+        try (Fixtures fixtures = new Fixtures())
+        {
+            byte[] nearby = ico(0xffff0000, 0xff00ff00);
+            byte[] root = ico(0xff0000ff, 0xff0000ff);
+            byte[] damaged = nearby.clone();
+            byte[] oversized = java.util.Arrays.copyOf(nearby, 2 * 1024 * 1024 + 1);
+            int damagedOffset = ByteBuffer.wrap(damaged).order(ByteOrder.LITTLE_ENDIAN).getInt(34);
+            damaged[damagedOffset] ^= 0x7f;
+            byte[] oversizedFrame = nearby.clone();
+            ByteBuffer pngHeader = ByteBuffer.wrap(oversizedFrame).order(ByteOrder.BIG_ENDIAN);
+            pngHeader.putInt(damagedOffset + 16, 5000).putInt(damagedOffset + 20, 5000);
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            crc.update(oversizedFrame, damagedOffset + 12, 17);
+            pngHeader.putInt(damagedOffset + 29, (int) crc.getValue());
+            List<String> requests = new CopyOnWriteArrayList<>();
+            fixtures.server.createContext("/near/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respondBytes(exchange, 200, nearby);
+            });
+            fixtures.server.createContext("/missing/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respond(exchange, 404, "");
+            });
+            fixtures.server.createContext("/invalid/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respond(exchange, 200, "not an icon");
+            });
+            fixtures.server.createContext("/damaged/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respondBytes(exchange, 200, damaged);
+            });
+            fixtures.server.createContext("/large/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                try
+                {
+                    Fixtures.respondBytes(exchange, 200, oversized);
+                }
+                catch (IOException e)
+                {
+                    exchange.close();
+                }
+            });
+            fixtures.server.createContext("/large-frame/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respondBytes(exchange, 200, oversizedFrame);
+            });
+            fixtures.server.createContext("/favicon.ico", exchange -> {
+                requests.add(exchange.getRequestURI().getPath());
+                Fixtures.respondBytes(exchange, 200, root);
+            });
+            String near = fixtures.url("/near/feed.xml?format=rss");
+            String missing = fixtures.url("/missing/feed.xml");
+            String invalid = fixtures.url("/invalid/feed.xml");
+            String damagedFeed = fixtures.url("/damaged/feed.xml");
+            String largeFeed = fixtures.url("/large/feed.xml");
+            String largeFrameFeed = fixtures.url("/large-frame/feed.xml");
+            String rootFeed = fixtures.url("/root-feed");
+            List<AppConfig.Feed> feeds = List.of(new AppConfig.Feed(near, "Near", 60, false),
+                new AppConfig.Feed(missing, "Missing", 60, false),
+                new AppConfig.Feed(invalid, "Invalid", 60, false),
+                new AppConfig.Feed(damagedFeed, "Damaged", 60, false),
+                new AppConfig.Feed(largeFeed, "Large", 60, false),
+                new AppConfig.Feed(largeFrameFeed, "Large frame", 60, false),
+                new AppConfig.Feed(rootFeed, "Root", 60, false));
+            ConfigStore config = new ConfigStore(directory.resolve("icons.json"));
+            config.save(new AppConfig(feeds, List.of()));
+            try (FeedPoller poller = new FeedPoller(config))
+            {
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                do
+                {
+                    poller.tick();
+                    if (poller.status().get("feedIcons").size() == feeds.size())
+                        break;
+                    Thread.sleep(25);
+                }
+                while (System.nanoTime() < deadline);
+                JsonNode icons = poller.status().get("feedIcons");
+                assertEquals(feeds.size(), icons.size(), requests.toString());
+                for (String url : List.of(near, missing, invalid, damagedFeed, largeFeed, largeFrameFeed, rootFeed))
+                {
+                    String relative = icons.get(url).asText();
+                    assertEquals("res/" + FeedReader.hash(url) + ".png", relative);
+                    BufferedImage image = ImageIO.read(config.resourceDirectory().resolve(relative.substring(4)).toFile());
+                    assertEquals(128, image.getWidth());
+                    assertEquals(128, image.getHeight());
+                    assertEquals(url.equals(near) ? 0xff00ff00
+                        : url.equals(damagedFeed) || url.equals(largeFrameFeed) ? 0xffff0000 : 0xff0000ff,
+                        image.getRGB(64, 64));
+                }
+                assertEquals(1, requests.stream().filter("/near/favicon.ico"::equals).count());
+                assertEquals(1, requests.stream().filter("/missing/favicon.ico"::equals).count());
+                assertEquals(1, requests.stream().filter("/invalid/favicon.ico"::equals).count());
+                assertEquals(1, requests.stream().filter("/damaged/favicon.ico"::equals).count());
+                assertEquals(1, requests.stream().filter("/large/favicon.ico"::equals).count());
+                assertEquals(1, requests.stream().filter("/large-frame/favicon.ico"::equals).count());
+                assertEquals(4, requests.stream().filter("/favicon.ico"::equals).count(),
+                    "Root-level feeds should request the root favicon only once");
+            }
+        }
+    }
+
+    @Test
+    void slowIconLookupDoesNotBlockFeedPolling() throws Exception
+    {
+        var iconStarted = new java.util.concurrent.CountDownLatch(1);
+        var releaseIcon = new java.util.concurrent.CountDownLatch(1);
+        var serverThreads = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var tickThread = java.util.concurrent.Executors.newSingleThreadExecutor();
+        HttpServer server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(serverThreads);
+        server.createContext("/favicon.ico", exchange -> {
+            iconStarted.countDown();
+            try
+            {
+                if (!releaseIcon.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    throw new IOException("Timed out waiting to release favicon");
+                Fixtures.respond(exchange, 404, "");
+            }
+            catch (InterruptedException e)
+            {
+                Thread.currentThread().interrupt();
+                throw new IOException(e);
+            }
+        });
+        server.createContext("/feed", exchange -> Fixtures.respond(exchange, 200,
+            "<rss version=\"2.0\"><channel><title>News</title><link>https://example.org/</link>"
+                + "<description>News</description></channel></rss>"));
+        server.start();
+        try
+        {
+            String feed = "http://127.0.0.1:" + server.getAddress().getPort() + "/feed";
+            ConfigStore config = new ConfigStore(directory.resolve("slow-icon.json"));
+            config.save(new AppConfig(List.of(new AppConfig.Feed(feed, 60, true)), List.of()));
+            try (FeedPoller poller = new FeedPoller(config))
+            {
+                try
+                {
+                    var tick = tickThread.submit(poller::tick);
+                    assertTrue(iconStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                    tick.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                    assertTrue(poller.status().get("feeds").get(feed).get("initialized").asBoolean());
+                }
+                finally
+                {
+                    releaseIcon.countDown();
+                }
+            }
+        }
+        finally
+        {
+            releaseIcon.countDown();
+            server.stop(0);
+            tickThread.shutdownNow();
+            serverThreads.shutdownNow();
+        }
+    }
+
+    private static byte[] ico(int smallColor, int largeColor) throws IOException
+    {
+        List<byte[]> images = new ArrayList<>();
+        for (int[] sample : new int[][] { { 16, smallColor }, { 128, largeColor } })
+        {
+            BufferedImage image = new BufferedImage(sample[0], sample[0], BufferedImage.TYPE_INT_ARGB);
+            for (int y = 0; y < sample[0]; y++)
+                for (int x = 0; x < sample[0]; x++)
+                    image.setRGB(x, y, sample[1]);
+            ByteArrayOutputStream png = new ByteArrayOutputStream();
+            assertTrue(ImageIO.write(image, "png", png));
+            images.add(png.toByteArray());
+        }
+        int offset = 6 + 16 * images.size();
+        ByteBuffer data = ByteBuffer.allocate(offset + images.stream().mapToInt(image -> image.length).sum())
+            .order(ByteOrder.LITTLE_ENDIAN);
+        data.putShort((short) 0).putShort((short) 1).putShort((short) images.size());
+        for (int i = 0; i < images.size(); i++)
+        {
+            int size = i == 0 ? 16 : 128;
+            data.put((byte) size).put((byte) size).put((byte) 0).put((byte) 0)
+                .putShort((short) 1).putShort((short) 32).putInt(images.get(i).length).putInt(offset);
+            offset += images.get(i).length;
+        }
+        images.forEach(data::put);
+        return data.array();
     }
 
     @Test

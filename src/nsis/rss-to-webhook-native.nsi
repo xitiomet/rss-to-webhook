@@ -212,6 +212,7 @@ SectionIn RO
   
   File ${PROJECT_BUILD_DIR}\rss-to-webhook.exe
   File "${PROJECT_BASEDIR}\src\nsis\rss-to-webhook.ico"
+  File "${PROJECT_BASEDIR}\src\main\resources\META-INF\LICENSE-TwelveMonkeys.txt"
   CreateShortcut "$SMPROGRAMS\RSStoWebhook.lnk" "$INSTDIR\rss-to-webhook.exe" "" "$INSTDIR\rss-to-webhook.ico" 0
 
   ;Store installation folder
@@ -234,6 +235,7 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$INSTDIR\rss-to-webhook.exe"
   Delete "$INSTDIR\rss-to-webhook.ico"
+  Delete "$INSTDIR\LICENSE-TwelveMonkeys.txt"
   Delete "$SMPROGRAMS\RSStoWebhook.lnk"
   RMDir /r "$INSTDIR"
 

@@ -8,11 +8,13 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
-import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -33,10 +35,12 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 final class FeedPoller implements AutoCloseable
 {
+    private static final int MAX_FEED_BYTES = 5 * 1024 * 1024;
     private final ConfigStore configs;
     private final Path path;
     private final Clock clock;
     private final HttpClient client = new HttpClient();
+    private final FeedIcons icons;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final AtomicBoolean closed = new AtomicBoolean();
     private ObjectNode state;
@@ -74,6 +78,7 @@ final class FeedPoller implements AutoCloseable
         client.setUserAgentField(new org.eclipse.jetty.http.HttpField(HttpHeader.USER_AGENT, "RSS-to-Webhook/1.0"));
         client.setConnectTimeout(10000);
         client.start();
+        icons = new FeedIcons(configs.resourceDirectory(), client);
         publishStatus(null);
     }
 
@@ -87,6 +92,7 @@ final class FeedPoller implements AutoCloseable
         try
         {
             AppConfig config = configs.get();
+            config.feeds().forEach(feed -> icons.ensure(feed.url()));
             ObjectNode next = state.deepCopy();
             reconcile(next, config);
             long now = clock.millis();
@@ -130,13 +136,12 @@ final class FeedPoller implements AutoCloseable
         saved.put("nextPollAt", now + feed.intervalSeconds() * 1000L);
         try
         {
-            Request request = client.newRequest(feed.url()).timeout(30, TimeUnit.SECONDS)
-                .headers(headers -> headers.put(HttpHeader.ACCEPT, "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9"));
+            Request request = feedRequest(feed.url());
             if (saved.has("entries") && saved.hasNonNull("etag"))
                 request.headers(headers -> headers.put(HttpHeader.IF_NONE_MATCH, saved.get("etag").asText()));
             if (saved.has("entries") && saved.hasNonNull("lastModified"))
                 request.headers(headers -> headers.put(HttpHeader.IF_MODIFIED_SINCE, saved.get("lastModified").asText()));
-            ContentResponse response = send(request, 5 * 1024 * 1024);
+            ContentResponse response = send(request, MAX_FEED_BYTES);
             if (response.getStatus() == 304 && saved.path("initialized").asBoolean())
             {
                 saved.put("lastSuccessAt", now);
@@ -170,7 +175,7 @@ final class FeedPoller implements AutoCloseable
                 {
                     for (AppConfig.Webhook webhook : config.webhooks())
                     {
-                        if (!webhook.enabled())
+                        if (!webhook.enabled() || !webhook.receives(feed.url()))
                             continue;
                         ObjectNode delivery = pending.addObject();
                         delivery.put("feedUrl", feed.url());
@@ -197,19 +202,36 @@ final class FeedPoller implements AutoCloseable
         }
     }
 
+    String feedTitle(String url) throws Exception
+    {
+        ContentResponse response = send(feedRequest(url), MAX_FEED_BYTES);
+        if (response.getStatus() != 200)
+            throw new IOException("Feed returned HTTP " + response.getStatus());
+        String title = FeedReader.title(response.getContent());
+        return title == null ? "" : title.trim();
+    }
+
+    private Request feedRequest(String url)
+    {
+        return client.newRequest(url).timeout(30, TimeUnit.SECONDS)
+            .headers(headers -> headers.put(HttpHeader.ACCEPT, "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9"));
+    }
+
     private void deliver(AppConfig config, long now) throws Exception
     {
         Set<String> activeFeeds = new HashSet<>();
-        Set<String> activeWebhooks = new HashSet<>();
+        Map<String, AppConfig.Webhook> activeWebhooks = new HashMap<>();
         config.feeds().stream().filter(AppConfig.Feed::enabled).forEach(feed -> activeFeeds.add(feed.url()));
-        config.webhooks().stream().filter(AppConfig.Webhook::enabled).forEach(webhook -> activeWebhooks.add(webhook.url()));
+        config.webhooks().stream().filter(AppConfig.Webhook::enabled)
+            .forEach(webhook -> activeWebhooks.put(webhook.url(), webhook));
         ArrayNode pending = (ArrayNode) state.get("pending");
         int attempted = 0;
         for (int i = 0; i < pending.size() && attempted < 20;)
         {
             ObjectNode delivery = (ObjectNode) pending.get(i);
-            if (!activeFeeds.contains(delivery.get("feedUrl").asText())
-                || !activeWebhooks.contains(delivery.get("webhookUrl").asText())
+            String feedUrl = delivery.get("feedUrl").asText();
+            AppConfig.Webhook webhook = activeWebhooks.get(delivery.get("webhookUrl").asText());
+            if (!activeFeeds.contains(feedUrl) || webhook == null || !webhook.receives(feedUrl)
                 || now < delivery.get("nextAttemptAt").asLong())
             {
                 i++;
@@ -262,7 +284,7 @@ final class FeedPoller implements AutoCloseable
         }
     }
 
-    private static ContentResponse send(Request request, int maxBytes) throws Exception
+    static ContentResponse send(Request request, int maxBytes) throws Exception
     {
         FutureResponseListener listener = new FutureResponseListener(request, maxBytes);
         request.send(listener);
@@ -453,6 +475,7 @@ final class FeedPoller implements AutoCloseable
     {
         List<ObjectNode> imported = new ArrayList<>();
         ObjectNode view = JsonFiles.JSON.createObjectNode();
+        view.set("feedIcons", icons.available(configs.get().feeds()));
         ObjectNode feeds = view.putObject("feeds");
         state.get("feeds").fields().forEachRemaining(entry -> {
             ObjectNode feed = ((ObjectNode) entry.getValue()).deepCopy();
@@ -528,6 +551,7 @@ final class FeedPoller implements AutoCloseable
         scheduler.shutdownNow();
         if (!scheduler.awaitTermination(35, TimeUnit.SECONDS))
             System.err.println("Feed scheduler did not stop within 35 seconds");
+        icons.close();
         client.stop();
     }
 }

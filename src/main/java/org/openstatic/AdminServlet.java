@@ -3,6 +3,9 @@ package org.openstatic;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -70,6 +73,11 @@ final class AdminServlet extends HttpServlet
             resource(response, "/admin/login.js", "text/javascript");
             return;
         }
+        if ("GET".equals(method) && "/twelvemonkeys-license.txt".equals(path))
+        {
+            resource(response, "/META-INF/LICENSE-TwelveMonkeys.txt", "text/plain");
+            return;
+        }
         if ("POST".equals(method) && "/login".equals(path))
         {
             login(request, response);
@@ -90,6 +98,11 @@ final class AdminServlet extends HttpServlet
         }
         if ("GET".equals(method))
         {
+            if (path.startsWith("/res/"))
+            {
+                feedIcon(response, path.substring("/res/".length()));
+                return;
+            }
             switch (path)
             {
                 case "/api/config" -> json(response, 200, configs.get().toJson());
@@ -111,9 +124,14 @@ final class AdminServlet extends HttpServlet
         {
             testSend(request, response);
         }
+        else if ("POST".equals(method) && "/api/feed-title".equals(path))
+        {
+            feedTitle(request, response);
+        }
         else
         {
-            response.setHeader("Allow", "/api/config".equals(path) ? "GET, PUT" : "/api/test-send".equals(path) ? "POST" : "GET");
+            response.setHeader("Allow", "/api/config".equals(path) ? "GET, PUT"
+                : "/api/test-send".equals(path) || "/api/feed-title".equals(path) ? "POST" : "GET");
             error(response, 405, "Method not allowed");
         }
     }
@@ -269,6 +287,43 @@ final class AdminServlet extends HttpServlet
         json(response, 200, replacement.toJson());
     }
 
+    private void feedTitle(HttpServletRequest request, HttpServletResponse response) throws IOException
+    {
+        JsonNode body = readBody(request, response);
+        if (body == null)
+            return;
+        if (!body.isObject() || !body.path("url").isTextual() || body.size() != 1)
+        {
+            error(response, 400, "Provide a feed URL string");
+            return;
+        }
+        String url;
+        try
+        {
+            url = AppConfig.validateUrl(body.get("url").asText());
+        }
+        catch (IllegalArgumentException e)
+        {
+            error(response, 400, e.getMessage());
+            return;
+        }
+        String title;
+        try
+        {
+            title = poller.feedTitle(url);
+        }
+        catch (Exception e)
+        {
+            if (e instanceof InterruptedException)
+                Thread.currentThread().interrupt();
+            String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            System.err.println("Feed title lookup failed (" + url + "): " + message);
+            error(response, 502, "Unable to look up feed title: " + message);
+            return;
+        }
+        json(response, 200, JsonFiles.JSON.createObjectNode().put("title", title));
+    }
+
     private void browse(HttpServletRequest request, HttpServletResponse response) throws IOException
     {
         try
@@ -380,6 +435,26 @@ final class AdminServlet extends HttpServlet
                 return;
             }
             response.setContentType(type.startsWith("text/") ? type + ";charset=utf-8" : type);
+            stream.transferTo(response.getOutputStream());
+        }
+    }
+
+    private void feedIcon(HttpServletResponse response, String name) throws IOException
+    {
+        if (!name.matches("[0-9a-f]{64}\\.png"))
+        {
+            error(response, 404, "Not found");
+            return;
+        }
+        Path icon = configs.resourceDirectory().resolve(name);
+        if (!Files.isRegularFile(icon, LinkOption.NOFOLLOW_LINKS))
+        {
+            error(response, 404, "Not found");
+            return;
+        }
+        response.setContentType("image/png");
+        try (InputStream stream = Files.newInputStream(icon))
+        {
             stream.transferTo(response.getOutputStream());
         }
     }
