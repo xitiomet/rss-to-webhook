@@ -2,7 +2,7 @@ Package: rss-to-webhook
 Version: 1.0
 Section: misc
 Priority: low
-Architecture: amd64
+Architecture: [[debArch]]
 Description: A Simple way to have RSS feeds create webhooks
 Maintainer: openstatic.org <support@openstatic.org>
 Depends: libc6, zlib1g

@@ -13,6 +13,9 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <imageName>rss-to-webhook</imageName>
         <jettyVersion>12.0.21</jettyVersion>
+    <!-- Debian architecture of the build machine; Java's os.arch matches Debian for amd64, riscv64, and s390x.
+         The deb-arch-* profiles below map the names that differ. -->
+    <debArch>${os.arch}</debArch>
   </properties>
   <dependencies>
     <dependency>
@@ -169,6 +172,83 @@
   </build>
   <profiles>
     <profile>
+      <id>deb-arch-aarch64</id>
+      <activation>
+        <os>
+          <arch>aarch64</arch>
+        </os>
+      </activation>
+      <properties>
+        <debArch>arm64</debArch>
+      </properties>
+    </profile>
+    <profile>
+      <id>deb-arch-arm</id>
+      <activation>
+        <os>
+          <arch>arm</arch>
+        </os>
+      </activation>
+      <properties>
+        <debArch>armhf</debArch>
+      </properties>
+    </profile>
+    <profile>
+      <id>deb-arch-ppc64le</id>
+      <activation>
+        <os>
+          <arch>ppc64le</arch>
+        </os>
+      </activation>
+      <properties>
+        <debArch>ppc64el</debArch>
+      </properties>
+    </profile>
+    <profile>
+      <id>deb-arch-x86</id>
+      <activation>
+        <os>
+          <arch>x86</arch>
+        </os>
+      </activation>
+      <properties>
+        <debArch>i386</debArch>
+      </properties>
+    </profile>
+    <profile>
+      <id>deb-arch-i386</id>
+      <activation>
+        <os>
+          <arch>i386</arch>
+        </os>
+      </activation>
+      <properties>
+        <debArch>i386</debArch>
+      </properties>
+    </profile>
+    <profile>
+      <id>deb-arch-i686</id>
+      <activation>
+        <os>
+          <arch>i686</arch>
+        </os>
+      </activation>
+      <properties>
+        <debArch>i386</debArch>
+      </properties>
+    </profile>
+    <profile>
+      <id>deb-arch-x86_64</id>
+      <activation>
+        <os>
+          <arch>x86_64</arch>
+        </os>
+      </activation>
+      <properties>
+        <debArch>amd64</debArch>
+      </properties>
+    </profile>
+    <profile>
       <id>linux-build</id>
       <activation>
         <os>
@@ -222,7 +302,7 @@
                         <!-- expand "SNAPSHOT" to what is in the "USER" env variable -->
                         <snapshotEnv>USER</snapshotEnv>
                         <controlDir>${project.basedir}/src/deb/control-native</controlDir>
-                        <deb>${project.build.directory}/${project.artifactId}-${project.version}-native.deb</deb>
+                        <deb>${project.build.directory}/${project.artifactId}-${project.version}-native-${debArch}.deb</deb>
                         <dataSet>
                             <data>
                               <src>${project.build.directory}/${imageName}</src>
