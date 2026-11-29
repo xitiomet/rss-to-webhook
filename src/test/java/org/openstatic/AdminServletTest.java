@@ -512,8 +512,8 @@ class AdminServletTest
         RSStoWebhookMain.migrateDefaultConfig(target);
         Path newConfig = target.resolve("rss-to-webhook.json");
         assertEquals(Files.readString(legacy), Files.readString(newConfig));
-        assertEquals(Files.readString(oldState), Files.readString(target.resolve("rss-to-webhook.json.state.json")));
-        assertEquals(Files.readString(oldLog), Files.readString(target.resolve("rss-to-webhook.json.log.json")));
+        assertEquals(Files.readString(oldState), Files.readString(target.resolve("state.json")));
+        assertEquals(Files.readString(oldLog), Files.readString(target.resolve("log.json")));
         ConfigStore migrated = new ConfigStore(newConfig);
         try (FeedPoller poller = new FeedPoller(migrated))
         {
@@ -528,9 +528,9 @@ class AdminServletTest
         Files.copy(oldState, conflictLaunch.resolve(".rss-to-webhook.json.state.json"));
         Files.writeString(conflictLaunch.resolve(".rss-to-webhook.json"), "{}");
         Path conflictDirectory = Files.createDirectories(conflictLaunch.resolve(".rss-to-webhook"));
-        Files.writeString(conflictDirectory.resolve("rss-to-webhook.json.state.json"), "different state");
+        Files.writeString(conflictDirectory.resolve("state.json"), "different state");
         assertThrows(java.io.IOException.class, () -> RSStoWebhookMain.migrateDefaultConfig(conflictDirectory));
         assertFalse(Files.exists(conflictDirectory.resolve("rss-to-webhook.json")));
-        assertEquals("different state", Files.readString(conflictDirectory.resolve("rss-to-webhook.json.state.json")));
+        assertEquals("different state", Files.readString(conflictDirectory.resolve("state.json")));
     }
 }

@@ -27,7 +27,8 @@ reachable address of the admin page, including any reverse-proxy path (for examp
 current page address. When set, webhook payloads include an `iconUrl` for the
 feed's cached icon, and cached icons under `res/` can be fetched without signing in
 so webhook receivers can display them. Edits remain in place when switching
-tabs; **Save configuration** saves both lists. The **Delivery status** tab shows
+tabs; **Save configuration** (at the bottom of the form or beside **Settings** at the
+top of every tab) saves both lists. The **Delivery status** tab shows
 fetch errors, known entry counts, and pending delivery failures.
 The **Imported entries** tab lists saved entries (including the initial baseline)
 newest first by publication date (or updated date, or import time for undated
@@ -49,15 +50,17 @@ number, duration, and delivery ID. Filter by endpoint or show only failures.
 Without `--config-dir`, the directory is `.rss-to-webhook/` inside the launch
 directory. If it cannot be written there, the default is `.rss-to-webhook/` in
 the user's home directory. Startup prints the directory in use. It contains
-`rss-to-webhook.json`, its state and log files, and `res/` for feed icons.
+`rss-to-webhook.json` (configuration), `state.json` (polling and delivery state),
+`log.json` (webhook log), `entries/` (one file per imported
+entry), and `res/` (feed icons).
 
 On the first default-directory launch, an existing `.rss-to-webhook.json` and its
 state/log sidecars are copied into the new directory without deleting the old
 files. Existing new configuration is never overwritten. The old `--config-file`
 option is no longer supported. For a previously customized file, copy it into
 your chosen directory as `rss-to-webhook.json`, and copy its `.state.json` and
-`.log.json` sidecars as `rss-to-webhook.json.state.json` and
-`rss-to-webhook.json.log.json` before starting with `--config-dir`.
+`.log.json` sidecars as `state.json` and `log.json` before
+starting with `--config-dir`.
 
 Jetty informational messages are hidden by default; warnings and errors remain
 visible. When running the JAR, restore Jetty's informational logs for troubleshooting
@@ -141,7 +144,7 @@ a new one.
 
 * The **first successful scan** of a feed records its current entries without
   sending them. Later unseen entries are sent; adding a webhook does not backfill.
-* Imported payloads are retained in the state file and available after restart.
+* Imported payloads are saved as `entries/<id>.json` and available after restart.
   They preserve the entry as first imported; later edits with the same ID do not
   replace the saved payload. Removing a feed also removes its imported history.
 * Manual test sends use the same JSON payload and report the receiver's HTTP
@@ -194,13 +197,25 @@ a new one.
   attempts per pass. Slow endpoints may delay scans; configured intervals are a
   minimum spacing, not a real-time schedule.
 
-State is stored in **`rss-to-webhook.json.state.json`** in the configuration
-directory, retaining known entry fingerprints and payload history, conditional
-request headers, scheduled scans, and pending deliveries across restarts. Back up
-the configuration directory and run only one instance per
-configuration. Corrupt files fail startup rather than silently resetting state.
-History and persistent failures are retained, so state can grow over time.
-The webhook log is kept separately in **`rss-to-webhook.json.log.json`** (the
+State is stored in **`state.json`** in the configuration directory, retaining
+known entry fingerprints, conditional request headers, scheduled scans, and
+pending deliveries across restarts. Imported entries are stored separately in
+**`entries/`**, one `<id>.json` file per entry, where `<id>` is the entry's ID in the
+**Imported entries** tab and API (a SHA-256 of the feed URL and the entry's own ID,
+so identical entry IDs in different feeds do not collide). Each file contains `id`,
+`feedUrl`, `key` (the entry's fingerprint in `state.json`), `importedAt`, and
+`payload`. Removing a feed deletes its entry files; unreadable entry files are
+skipped with a warning. Back up the configuration directory and run only one
+instance per configuration. A corrupt `state.json` fails startup rather than
+silently resetting state. Entry history and persistent failures are retained, so
+the directory can grow over time.
+
+Versions before `state.json` stored state, including all imported entries, in
+`rss-to-webhook.json.state.json`. On startup that file is converted: entries are
+written to `entries/`, the rest is saved as `state.json`, and the old file is
+removed. The webhook log, previously `rss-to-webhook.json.log.json`, is renamed to
+`log.json`.
+The webhook log is kept separately in **`log.json`** (the
 most recent 500 calls); an unreadable log is ignored at startup rather than blocking it.
 Passwords are never written to either file.
 

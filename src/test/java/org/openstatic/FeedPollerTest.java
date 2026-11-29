@@ -1222,9 +1222,15 @@ class FeedPollerTest
             {
                 poller.tick();
             }
+            // Simulate state from a version that did not save imported entries.
             var state = (com.fasterxml.jackson.databind.node.ObjectNode) JsonFiles.read(config.statePath());
-            ((com.fasterxml.jackson.databind.node.ObjectNode) state.get("feeds").get(fixtures.url("/feed"))).remove("entries");
+            ((com.fasterxml.jackson.databind.node.ObjectNode) state.get("feeds").get(fixtures.url("/feed"))).remove("archived");
             JsonFiles.write(config.statePath(), state);
+            try (var files = Files.list(config.entriesDirectory()))
+            {
+                for (Path file : files.toList())
+                    Files.delete(file);
+            }
             clock.advance(60);
             try (FeedPoller upgraded = new FeedPoller(config, clock))
             {
@@ -1233,6 +1239,82 @@ class FeedPollerTest
                 assertEquals(1, upgraded.entries(0, 20, null).get("total").asInt());
                 assertTrue(fixtures.good.isEmpty(), "History migration must not resend seen entries");
             }
+        }
+    }
+
+    @Test
+    void entriesAreStoredAsFilesAndOldStateFilesAreMigrated() throws Exception
+    {
+        try (Fixtures fixtures = new Fixtures())
+        {
+            ConfigStore config = config(fixtures, false);
+            String feed = fixtures.url("/feed");
+            TestClock clock = new TestClock();
+            try (FeedPoller poller = new FeedPoller(config, clock))
+            {
+                poller.tick();
+                String id = poller.entries(0, 1, null).get("entries").get(0).get("id").asText();
+                JsonNode file = JsonFiles.read(config.entriesDirectory().resolve(id + ".json"));
+                assertEquals(feed, file.get("feedUrl").asText());
+                assertEquals("story-1", file.get("payload").get("id").asText());
+                assertEquals(directory.resolve("state.json"), config.statePath());
+                assertFalse(JsonFiles.read(config.statePath()).get("feeds").get(feed).has("entries"));
+            }
+
+            // Rebuild the pre-upgrade layout: rss-to-webhook.json.state.json with entries embedded per feed.
+            var state = (com.fasterxml.jackson.databind.node.ObjectNode) JsonFiles.read(config.statePath());
+            var saved = (com.fasterxml.jackson.databind.node.ObjectNode) state.get("feeds").get(feed);
+            saved.remove("archived");
+            var embedded = saved.putObject("entries");
+            try (var files = Files.list(config.entriesDirectory()))
+            {
+                for (Path path : files.toList())
+                {
+                    JsonNode record = JsonFiles.read(path);
+                    embedded.putObject(record.get("key").asText()).put("importedAt", record.get("importedAt").asLong())
+                        .set("payload", record.get("payload"));
+                    Files.delete(path);
+                }
+            }
+            JsonFiles.write(config.legacyStatePath(), state);
+            Files.delete(config.statePath());
+            Files.writeString(config.entriesDirectory().resolve("not-an-entry.json"), "{}");
+
+            clock.advance(60);
+            fixtures.version = 2;
+            try (FeedPoller upgraded = new FeedPoller(config, clock))
+            {
+                assertFalse(Files.exists(config.legacyStatePath()), "The old state file is replaced by state.json");
+                assertFalse(JsonFiles.read(config.statePath()).get("feeds").get(feed).has("entries"));
+                assertEquals(1, upgraded.entries(0, 20, null).get("total").asInt(), "Embedded entries are moved to files");
+                upgraded.tick();
+                assertEquals("\"v1\"", fixtures.etagReceived, "Migrated feeds keep conditional requests");
+                assertEquals(1, fixtures.good.size(), "Only the new entry is delivered after migration");
+                assertEquals(2, upgraded.entries(0, 20, null).get("total").asInt());
+
+                config.save(new AppConfig(List.of(), config.get().webhooks()));
+                upgraded.tick();
+                assertEquals(0, upgraded.entries(0, 20, null).get("total").asInt());
+                try (var files = Files.list(config.entriesDirectory()))
+                {
+                    assertEquals(List.of("not-an-entry.json"), files.map(path -> path.getFileName().toString()).toList(),
+                        "Removing a feed deletes its entry files");
+                }
+            }
+        }
+    }
+
+    @Test
+    void oldWebhookLogFileIsRenamedToLogJson() throws Exception
+    {
+        ConfigStore config = new ConfigStore(directory.resolve("rss-to-webhook.json"));
+        JsonFiles.write(config.legacyLogPath(), JsonFiles.JSON.readTree(
+            "[{\"at\":1,\"webhookUrl\":\"https://example.org/hook\",\"success\":true}]"));
+        try (FeedPoller poller = new FeedPoller(config))
+        {
+            assertEquals(directory.resolve("log.json"), config.logPath());
+            assertFalse(Files.exists(config.legacyLogPath()));
+            assertEquals(1, poller.deliveries(0, 10, null, false).get("total").asInt());
         }
     }
 

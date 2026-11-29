@@ -102,9 +102,9 @@ public class RSStoWebhookMain
             return;
         Files.createDirectories(directory);
         copyLegacy(legacy.resolveSibling(LEGACY_CONFIG_NAME + ".state.json"),
-            target.resolveSibling(ConfigStore.CONFIG_NAME + ".state.json"));
+            target.resolveSibling(ConfigStore.STATE_NAME));
         copyLegacy(legacy.resolveSibling(LEGACY_CONFIG_NAME + ".log.json"),
-            target.resolveSibling(ConfigStore.CONFIG_NAME + ".log.json"));
+            target.resolveSibling(ConfigStore.LOG_NAME));
         copyLegacy(legacy, target);
         System.out.println("Copied existing configuration data to " + directory);
     }

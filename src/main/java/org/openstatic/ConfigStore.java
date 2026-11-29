@@ -7,6 +7,8 @@ import java.nio.file.Path;
 final class ConfigStore
 {
     static final String CONFIG_NAME = "rss-to-webhook.json";
+    static final String STATE_NAME = "state.json";
+    static final String LOG_NAME = "log.json";
     private final Path path;
     private AppConfig config;
 
@@ -49,10 +51,28 @@ final class ConfigStore
 
     Path statePath()
     {
+        return path.resolveSibling(STATE_NAME);
+    }
+
+    /** The state file name used before state.json; migrated on startup. */
+    Path legacyStatePath()
+    {
         return path.resolveSibling(path.getFileName() + ".state.json");
     }
 
+    /** Imported entries, one {@code <entry id>.json} file each. */
+    Path entriesDirectory()
+    {
+        return path.getParent().resolve("entries");
+    }
+
     Path logPath()
+    {
+        return path.resolveSibling(LOG_NAME);
+    }
+
+    /** The webhook log file name used before log.json; renamed on startup. */
+    Path legacyLogPath()
     {
         return path.resolveSibling(path.getFileName() + ".log.json");
     }

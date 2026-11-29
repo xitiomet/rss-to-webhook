@@ -47,6 +47,12 @@ final class FeedPoller implements AutoCloseable
     private ObjectNode state;
     private volatile ObjectNode status = JsonFiles.JSON.createObjectNode();
     private volatile List<ObjectNode> history = List.of();
+    private static final java.util.regex.Pattern ENTRY_FILE = java.util.regex.Pattern.compile("[0-9a-f]{64}\\.json");
+    private final Path entriesDirectory;
+    /** Imported entries by id, mirroring entries/<id>.json; only touched while holding this poller's lock. */
+    private final Map<String, ObjectNode> archive = new HashMap<>();
+    private boolean historyDirty = true;
+    private AppConfig archivedFor;
     static final int LOG_LIMIT = 500;
     private final Path logPath;
     private final ArrayDeque<ObjectNode> log = new ArrayDeque<>();
@@ -60,12 +66,23 @@ final class FeedPoller implements AutoCloseable
     {
         this.configs = configs;
         this.path = configs.statePath();
+        this.entriesDirectory = configs.entriesDirectory();
         this.clock = clock;
-        if (Files.exists(path))
+        loadArchive();
+        Path legacy = configs.legacyStatePath();
+        boolean fromLegacy = !Files.exists(path) && Files.exists(legacy);
+        if (Files.exists(path) || fromLegacy)
         {
-            JsonNode loaded = JsonFiles.read(path);
+            JsonNode loaded = JsonFiles.read(fromLegacy ? legacy : path);
             validateState(loaded);
             state = (ObjectNode) loaded;
+            if (migrateEntries() || fromLegacy)
+                JsonFiles.write(path, state);
+            if (fromLegacy)
+            {
+                Files.delete(legacy);
+                System.out.println("Moved delivery state from " + legacy.getFileName() + " to " + path.getFileName());
+            }
         }
         else
         {
@@ -75,6 +92,19 @@ final class FeedPoller implements AutoCloseable
             JsonFiles.write(path, state);
         }
         this.logPath = configs.logPath();
+        Path legacyLog = configs.legacyLogPath();
+        if (!Files.exists(logPath) && Files.exists(legacyLog))
+        {
+            try
+            {
+                Files.move(legacyLog, logPath, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            }
+            catch (java.nio.file.AtomicMoveNotSupportedException e)
+            {
+                Files.move(legacyLog, logPath);
+            }
+            System.out.println("Moved webhook log from " + legacyLog.getFileName() + " to " + logPath.getFileName());
+        }
         loadLog();
         client.setUserAgentField(new org.eclipse.jetty.http.HttpField(HttpHeader.USER_AGENT, "RSS-to-Webhook/1.0"));
         client.setConnectTimeout(10000);
@@ -99,6 +129,11 @@ final class FeedPoller implements AutoCloseable
             AppConfig config = configs.get();
             ObjectNode next = state.deepCopy();
             reconcile(next, config);
+            if (config != archivedFor)
+            {
+                removeEntriesOfDeletedFeeds(config);
+                archivedFor = config;
+            }
             long now = clock.millis();
             ObjectNode feeds = (ObjectNode) next.get("feeds");
             for (AppConfig.Feed feed : config.feeds())
@@ -111,7 +146,7 @@ final class FeedPoller implements AutoCloseable
                     saved = feeds.putObject(feed.url());
                     saved.put("initialized", false);
                     saved.putObject("seen");
-                    saved.putObject("entries");
+                    saved.put("archived", true);
                 }
                 if (now >= saved.path("nextPollAt").asLong())
                     poll(feed, saved, (ArrayNode) next.get("pending"), config, now);
@@ -143,9 +178,11 @@ final class FeedPoller implements AutoCloseable
         try
         {
             Request request = feedRequest(feed.url());
-            if (saved.has("entries") && saved.hasNonNull("etag"))
+            // Feeds from versions without saved entries are fetched in full once to populate entries/.
+            boolean archived = saved.path("archived").asBoolean();
+            if (archived && saved.hasNonNull("etag"))
                 request.headers(headers -> headers.put(HttpHeader.IF_NONE_MATCH, saved.get("etag").asText()));
-            if (saved.has("entries") && saved.hasNonNull("lastModified"))
+            if (archived && saved.hasNonNull("lastModified"))
                 request.headers(headers -> headers.put(HttpHeader.IF_MODIFIED_SINCE, saved.get("lastModified").asText()));
             ContentResponse response = send(request, MAX_FEED_BYTES);
             if (response.getStatus() == 304 && saved.path("initialized").asBoolean())
@@ -166,18 +203,13 @@ final class FeedPoller implements AutoCloseable
             saved.put("siteUrl", siteUrl);
             siteLinks.put(feed.url(), siteUrl);
             ObjectNode seen = (ObjectNode) saved.get("seen");
-            ObjectNode imported = saved.has("entries") ? (ObjectNode) saved.get("entries") : saved.putObject("entries");
             boolean initialized = saved.path("initialized").asBoolean();
             // Feed documents are usually newest-first; enqueue older new entries first.
             for (int i = entries.size() - 1; i >= 0; i--)
             {
                 FeedReader.Entry entry = entries.get(i);
-                if (!imported.has(entry.key()))
-                {
-                    ObjectNode archived = imported.putObject(entry.key());
-                    archived.set("payload", entry.payload());
-                    archived.put("importedAt", now);
-                }
+                if (!archive.containsKey(entryId(feed.url(), entry.key())))
+                    writeEntry(feed.url(), entry.key(), entry.payload(), now);
                 if (seen.has(entry.key()))
                     continue;
                 seen.put(entry.key(), true);
@@ -198,6 +230,7 @@ final class FeedPoller implements AutoCloseable
                 }
             }
             saved.put("initialized", true);
+            saved.put("archived", true);
             saved.put("etag", response.getHeaders().get(HttpHeader.ETAG));
             saved.put("lastModified", response.getHeaders().get(HttpHeader.LAST_MODIFIED));
             saved.put("lastSuccessAt", now);
@@ -516,28 +549,118 @@ final class FeedPoller implements AutoCloseable
         return entry.get("importedAt").asLong();
     }
 
+    private static String entryId(String feedUrl, String key)
+    {
+        return FeedReader.hash(feedUrl + "\n" + key);
+    }
+
+    private void writeEntry(String feedUrl, String key, JsonNode payload, long importedAt) throws IOException
+    {
+        String id = entryId(feedUrl, key);
+        ObjectNode record = JsonFiles.JSON.createObjectNode();
+        record.put("id", id).put("feedUrl", feedUrl).put("key", key).put("importedAt", importedAt);
+        record.set("payload", payload);
+        JsonFiles.write(entriesDirectory.resolve(id + ".json"), record);
+        archive.put(id, record);
+        historyDirty = true;
+    }
+
+    private void loadArchive() throws IOException
+    {
+        if (!Files.isDirectory(entriesDirectory))
+            return;
+        try (var files = Files.list(entriesDirectory))
+        {
+            for (Path file : (Iterable<Path>) files::iterator)
+            {
+                String name = file.getFileName().toString();
+                if (name.startsWith(".") && name.endsWith(".tmp"))
+                {
+                    // Left behind by an interrupted atomic write.
+                    Files.deleteIfExists(file);
+                    continue;
+                }
+                if (!ENTRY_FILE.matcher(name).matches())
+                    continue;
+                try
+                {
+                    JsonNode record = JsonFiles.read(file);
+                    String id = name.substring(0, name.length() - ".json".length());
+                    if (!record.isObject() || !id.equals(record.path("id").asText()) || !record.path("feedUrl").isTextual()
+                        || !record.path("key").isTextual() || !id.equals(entryId(record.get("feedUrl").asText(), record.get("key").asText()))
+                        || !record.path("importedAt").isIntegralNumber() || !record.path("importedAt").canConvertToLong()
+                        || !record.path("payload").isObject())
+                        throw new IOException("not a valid imported entry");
+                    archive.put(id, (ObjectNode) record);
+                }
+                catch (IOException e)
+                {
+                    System.err.println("Ignoring imported entry " + file + ": " + e.getMessage());
+                }
+            }
+        }
+    }
+
+    /** Moves entries embedded in older state files into entries/; returns whether the state changed. */
+    private boolean migrateEntries() throws IOException
+    {
+        boolean changed = false;
+        for (var feed : state.get("feeds").properties())
+        {
+            ObjectNode saved = (ObjectNode) feed.getValue();
+            if (!saved.has("entries"))
+                continue;
+            for (var entry : saved.get("entries").properties())
+                if (!archive.containsKey(entryId(feed.getKey(), entry.getKey())))
+                    writeEntry(feed.getKey(), entry.getKey(), entry.getValue().get("payload"), entry.getValue().get("importedAt").asLong());
+            saved.remove("entries");
+            saved.put("archived", true);
+            changed = true;
+        }
+        return changed;
+    }
+
+    private void removeEntriesOfDeletedFeeds(AppConfig config) throws IOException
+    {
+        Set<String> feeds = new HashSet<>();
+        config.feeds().forEach(feed -> feeds.add(feed.url()));
+        for (Iterator<ObjectNode> records = archive.values().iterator(); records.hasNext();)
+        {
+            ObjectNode record = records.next();
+            if (feeds.contains(record.get("feedUrl").asText()))
+                continue;
+            Files.deleteIfExists(entriesDirectory.resolve(record.get("id").asText() + ".json"));
+            records.remove();
+            historyDirty = true;
+        }
+    }
+
     private void publishStatus(String error)
     {
-        List<ObjectNode> imported = new ArrayList<>();
         ObjectNode view = JsonFiles.JSON.createObjectNode();
         view.set("feedIcons", icons.available(configs.get().feeds()));
         ObjectNode feeds = view.putObject("feeds");
         state.get("feeds").fields().forEachRemaining(entry -> {
             ObjectNode feed = ((ObjectNode) entry.getValue()).deepCopy();
-            feed.remove(List.of("seen", "entries"));
+            feed.remove(List.of("seen", "archived"));
             feed.put("seenCount", entry.getValue().get("seen").size());
             feeds.set(entry.getKey(), feed);
-            entry.getValue().path("entries").fields().forEachRemaining(archived -> {
-                ObjectNode item = ((ObjectNode) archived.getValue()).deepCopy();
-                item.put("id", FeedReader.hash(entry.getKey() + "\n" + archived.getKey()));
-                item.put("feedUrl", entry.getKey());
-                imported.add(item);
-            });
         });
-        imported.sort(Comparator.<ObjectNode>comparingLong(FeedPoller::entryTime)
-            .thenComparingLong(entry -> entry.get("importedAt").asLong())
-            .thenComparing(entry -> entry.get("id").asText()).reversed());
-        history = List.copyOf(imported);
+        if (historyDirty)
+        {
+            List<ObjectNode> imported = new ArrayList<>(archive.size());
+            for (ObjectNode record : archive.values())
+            {
+                ObjectNode item = record.deepCopy();
+                item.remove("key");
+                imported.add(item);
+            }
+            imported.sort(Comparator.<ObjectNode>comparingLong(FeedPoller::entryTime)
+                .thenComparingLong(entry -> entry.get("importedAt").asLong())
+                .thenComparing(entry -> entry.get("id").asText()).reversed());
+            history = List.copyOf(imported);
+            historyDirty = false;
+        }
         view.put("pendingCount", state.get("pending").size());
         ArrayNode failures = view.putArray("failures");
         for (JsonNode delivery : state.get("pending"))
@@ -561,9 +684,12 @@ final class FeedPoller implements AutoCloseable
             for (String field : List.of("nextPollAt", "lastCheckedAt", "lastSuccessAt"))
                 if (feed.has(field) && (!feed.get(field).isIntegralNumber() || !feed.get(field).canConvertToLong()))
                     throw new IOException("Invalid feed state timestamp");
+            if (feed.has("archived") && !feed.get("archived").isBoolean())
+                throw new IOException("Invalid feed state field: archived");
             for (String field : List.of("etag", "lastModified", "error", "siteUrl"))
                 if (feed.hasNonNull(field) && !feed.get(field).isTextual())
                     throw new IOException("Invalid feed state field: " + field);
+            // Older versions kept imported entries here; they are moved to entries/ on startup.
             if (feed.has("entries"))
             {
                 if (!feed.get("entries").isObject())

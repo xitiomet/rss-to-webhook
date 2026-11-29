@@ -4,7 +4,8 @@ const feeds = document.getElementById('feeds');
 const webhooks = document.getElementById('webhooks');
 const message = document.getElementById('message');
 const configuration = document.getElementById('configuration');
-const saveButton = document.getElementById('save');
+// The header button submits the same form from any tab.
+const saveButtons = [document.getElementById('save'), document.getElementById('save-top')];
 const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
 const webhookSelections = new WeakMap();
 const feedTitleLookups = new WeakMap();
@@ -614,7 +615,7 @@ function focusInvalidField() {
 configuration.addEventListener('submit', async event => {
     event.preventDefault();
     if (!loaded || focusInvalidField()) return;
-    saveButton.disabled = true;
+    saveButtons.forEach(button => { button.disabled = true; });
     try {
         while (true) {
             await Promise.all(Array.from(feeds.children, lookupFeedTitle));
@@ -636,7 +637,7 @@ configuration.addEventListener('submit', async event => {
     } catch (error) {
         notify(`Save failed: ${error.message}`, true);
     } finally {
-        saveButton.disabled = false;
+        saveButtons.forEach(button => { button.disabled = false; });
     }
 });
 
@@ -649,7 +650,7 @@ async function load() {
         config.webhooks.forEach(webhook => addRow(webhooks, webhook, false));
         updateEntryControls(config);
         loaded = true;
-        saveButton.disabled = false;
+        saveButtons.forEach(button => { button.disabled = false; });
         api('api/session').then(session => { document.getElementById('logout').hidden = !session.passwordProtected; })
             .catch(() => {});
         await refreshStatus();
