@@ -3,6 +3,8 @@
 A Java 21+ service that polls RSS/Atom feeds and posts new entries as JSON to
 webhook endpoints. An embedded Jetty server provides the configuration interface.
 
+![Screenshot](https://openstatic.org/projects/rsstowebhook/rss-to-wh-screenshot.png)
+
 ## Run
 
 ```bash
