@@ -137,6 +137,7 @@ public class RSStoWebhookMain
 
     public static void main(String[] args)
     {
+        WindowsConsole.useUtf8();
         Arguments arguments;
         try
         {
