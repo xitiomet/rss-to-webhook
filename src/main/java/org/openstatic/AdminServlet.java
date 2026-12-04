@@ -125,6 +125,7 @@ final class AdminServlet extends HttpServlet
                     JsonFiles.JSON.createObjectNode().put("passwordProtected", passwordHash != null));
                 case "/api/entries" -> browse(request, response);
                 case "/api/deliveries" -> deliveries(request, response);
+                case "/api/entry-request" -> entryRequest(request, response);
                 case "/" -> resource(response, "/admin/index.html", "text/html");
                 case "/app.js" -> resource(response, "/admin/app.js", "text/javascript");
                 default -> error(response, 404, "Not found");
@@ -285,6 +286,25 @@ final class AdminServlet extends HttpServlet
         catch (NoSuchAlgorithmException e)
         {
             throw new IllegalStateException(e);
+        }
+    }
+
+    private void entryRequest(HttpServletRequest request, HttpServletResponse response) throws IOException
+    {
+        String entryId = request.getParameter("entryId");
+        String webhookUrl = request.getParameter("webhookUrl");
+        if (entryId == null || webhookUrl == null)
+        {
+            error(response, 400, "Provide entryId and webhookUrl parameters");
+            return;
+        }
+        try
+        {
+            json(response, 200, poller.entryRequest(entryId, webhookUrl));
+        }
+        catch (IllegalArgumentException e)
+        {
+            error(response, 400, e.getMessage());
         }
     }
 

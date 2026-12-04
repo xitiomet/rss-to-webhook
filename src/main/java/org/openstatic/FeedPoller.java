@@ -449,6 +449,18 @@ final class FeedPoller implements AutoCloseable
             payload = outgoing(entry.get("payload"), configs.get(), entry.get("feedUrl").asText());
             result.put("sample", false).put("entryTitle", entry.get("payload").path("title").asText("(Untitled entry)"));
         }
+        return describeRequest(result, template, payload);
+    }
+
+    /** Adds the Content-Type, effective headers (credentials redacted), and body that a request would send. */
+    private static ObjectNode describeRequest(ObjectNode result, AppConfig.Template template, JsonNode payload)
+    {
+        if (template == null)
+        {
+            result.put("contentType", "application/json");
+            result.putArray("headers").addObject().put("name", "Content-Type").put("value", "application/json");
+            return result.put("body", payload.toPrettyString());
+        }
         result.put("contentType", template.contentType());
         ArrayNode headers = result.putArray("headers");
         headers.addObject().put("name", "Content-Type").put("value", template.contentType());
@@ -459,6 +471,23 @@ final class FeedPoller implements AutoCloseable
         if (template.basicAuth())
             headers.addObject().put("name", "Authorization").put("value", "Basic (credentials for \"" + template.username() + "\")");
         return result.put("body", PayloadTemplates.render(template, payload));
+    }
+
+    /** The request a test send of an imported entry to a configured endpoint would make, using the saved template. */
+    ObjectNode entryRequest(String entryId, String webhookUrl)
+    {
+        AppConfig config = configs.get();
+        AppConfig.Webhook webhook = config.webhooks().stream().filter(candidate -> candidate.url().equals(webhookUrl))
+            .findFirst().orElseThrow(() -> new IllegalArgumentException("Select a configured webhook endpoint"));
+        ObjectNode imported = history.stream().filter(entry -> entry.get("id").asText().equals(entryId))
+            .findFirst().orElseThrow(() -> new IllegalArgumentException("Imported entry not found"));
+        AppConfig.Template template = config.templateFor(webhook);
+        ObjectNode result = JsonFiles.JSON.createObjectNode().put("webhookUrl", webhookUrl);
+        if (template == null)
+            result.putNull("template");
+        else
+            result.put("template", template.name()).put("format", template.format().id());
+        return describeRequest(result, template, outgoing(imported.get("payload"), config, imported.get("feedUrl").asText()));
     }
 
     ObjectNode testSend(String entryId, String webhookUrl) throws Exception

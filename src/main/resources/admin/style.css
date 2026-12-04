@@ -4,15 +4,16 @@ body { margin: 0; }
 main { max-width: 1080px; margin: 48px auto; padding: 0 24px; }
 header, .section-heading, .actions { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 h1 { font-size: 2.2rem; margin: 0; letter-spacing: -1px; line-height: 1.15; }
-.brand { display: flex; align-items: flex-start; gap: 14px; }
-.brand-icon { flex: 0 0 auto; width: 2.53rem; height: 2.53rem; border-radius: 8px; }
+.brand { display: flex; align-items: center; gap: 16px; }
+/* Spans the title line plus the eyebrow line below it. */
+.brand-icon { flex: 0 0 auto; width: 4rem; height: 4rem; border-radius: 12px; }
 h2 { font-size: 1.2rem; margin: 0 0 8px; }
 p { line-height: 1.5; }
 .eyebrow { font-size: .75rem; font-weight: 750; color: #267562; letter-spacing: 2px; margin: 6px 0 0; }
 .badge { background: #e0eee8; color: #246650; border-radius: 20px; padding: 8px 14px; font-size: .8rem; white-space: nowrap; }
 .intro { color: #667085; margin: 16px 0 32px; }
-.tabs { display: flex; gap: 4px; padding: 5px; overflow-x: auto; background: #e9eef4; border: 1px solid #dce3eb; border-radius: 12px; }
-.tabs button { flex: 1 0 auto; color: #475467; background: transparent; border: 0; }
+.tabs { display: flex; gap: 2px; padding: 4px; overflow-x: auto; background: #e9eef4; border: 1px solid #dce3eb; border-radius: 12px; }
+.tabs button { flex: 1 0 auto; padding: 10px; color: #475467; background: transparent; border: 0; }
 .tabs button:hover { background: #dce7e3; }
 .tabs button[aria-selected="true"] { color: #246650; background: white; box-shadow: 0 2px 6px #1d293914; }
 .tabs button:focus-visible { outline-offset: -3px; }
@@ -121,6 +122,9 @@ table.log { width: 100%; border-collapse: collapse; font-size: .85rem; }
 .pill.ok { background: #e0eee8; color: #246650; }
 .pill.fail { background: #fbe5e5; color: #a12a2a; }
 .pill.test { background: #e8eefb; color: #2f4f99; }
+@media (max-width: 900px) {
+    .tabs button { padding: 9px 4px; font-size: .8rem; }
+}
 @media (max-width: 720px) {
     main { margin: 24px auto; padding: 0 14px; }
     section { padding: 18px; }
@@ -135,6 +139,6 @@ table.log { width: 100%; border-collapse: collapse; font-size: .85rem; }
     .header-line, .auth-fields { flex-wrap: wrap; }
     .header-name, .header-value, .auth-fields label { flex-basis: 100%; }
     h1 { font-size: 1.7rem; }
-    .brand { gap: 10px; }
-    .brand-icon { width: 1.96rem; height: 1.96rem; border-radius: 6px; }
+    .brand { gap: 12px; }
+    .brand-icon { width: 3.4rem; height: 3.4rem; border-radius: 10px; }
 }

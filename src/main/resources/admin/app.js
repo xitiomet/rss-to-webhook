@@ -26,6 +26,9 @@ const entryLimit = 20;
 let entryRequest = 0;
 const entryFeed = document.getElementById('entry-feed');
 const testEndpoint = document.getElementById('test-endpoint');
+// Saved webhook URL -> payload template name, for labelling rendered entry payloads.
+let savedTemplates = new Map();
+const entryRenderers = new Set();
 
 function selectTab(selectedTab) {
     for (const tab of tabs) {
@@ -632,6 +635,7 @@ function updateEntryControls(config) {
     options(entryFeed, config.feeds, 'All feeds', true);
     options(testEndpoint, config.webhooks, config.webhooks.length ? 'Select an endpoint' : 'Configure an endpoint first');
     options(logEndpoint, config.webhooks, 'All endpoints');
+    savedTemplates = new Map(config.webhooks.filter(webhook => webhook.template).map(webhook => [webhook.url, webhook.template]));
 }
 
 const logEndpoint = document.getElementById('log-endpoint');
@@ -787,6 +791,7 @@ async function refreshEntries() {
         }
         const container = document.getElementById('entries');
         container.replaceChildren();
+        entryRenderers.clear();
         for (const entry of data.entries) {
             const card = document.createElement('article');
             card.className = 'entry-card';
@@ -797,10 +802,38 @@ async function refreshEntries() {
             meta.textContent = `${entry.payload.feedTitle || entry.feedUrl} - ${published ? new Date(published).toLocaleString() : 'No publication date'}`;
             const details = document.createElement('details');
             const summary = document.createElement('summary');
-            summary.textContent = 'View JSON payload';
             const json = document.createElement('pre');
-            json.textContent = JSON.stringify(entry.payload, null, 2);
             details.append(summary, json);
+            // Shows what a test send to the selected endpoint would POST, rendered by the server with the saved template.
+            let rendered = null;
+            const renderPayload = async () => {
+                const endpoint = testEndpoint.value;
+                const template = savedTemplates.get(endpoint);
+                summary.textContent = !endpoint ? 'View JSON payload'
+                    : template ? `View "${template}" payload for ${endpoint}` : `View JSON payload for ${endpoint}`;
+                if (!endpoint) {
+                    rendered = null;
+                    json.textContent = JSON.stringify(entry.payload, null, 2);
+                    return;
+                }
+                if (!details.open || rendered === endpoint) return;
+                rendered = endpoint;
+                json.textContent = 'Rendering...';
+                try {
+                    const result = await api(`api/entry-request?${new URLSearchParams({ entryId: entry.id, webhookUrl: endpoint })}`);
+                    if (rendered !== endpoint) return;
+                    json.textContent = result.template
+                        ? `${result.headers.map(header => `${header.name}: ${header.value}`).join('\n')}\n\n${result.body}`
+                        : result.body;
+                } catch (error) {
+                    if (rendered !== endpoint) return;
+                    rendered = null;
+                    json.textContent = `Unable to render payload: ${error.message}`;
+                }
+            };
+            details.addEventListener('toggle', renderPayload);
+            entryRenderers.add(renderPayload);
+            renderPayload();
             const test = document.createElement('button');
             test.type = 'button';
             test.textContent = 'Test send';
@@ -841,6 +874,7 @@ async function refreshEntries() {
 }
 
 entryFeed.addEventListener('change', () => { entryOffset = 0; refreshEntries(); });
+testEndpoint.addEventListener('change', () => entryRenderers.forEach(render => render()));
 feeds.addEventListener('input', updateFeedChoices);
 document.getElementById('refresh-entries').addEventListener('click', refreshEntries);
 document.getElementById('previous-entries').addEventListener('click', () => {

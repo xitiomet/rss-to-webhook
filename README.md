@@ -34,8 +34,12 @@ top of every tab) saves feeds, endpoints, and payload templates. The **Delivery 
 fetch errors, known entry counts, and pending delivery failures.
 The **Imported entries** tab lists saved entries (including the initial baseline)
 newest first by publication date (or updated date, or import time for undated
-entries), with feed filtering, pagination, and expandable JSON payloads. Select a configured
+entries), with feed filtering, pagination, and expandable payloads. Select a configured
 **Test endpoint** and use an entry's **Test send** button to send it immediately.
+With an endpoint selected, each entry's expandable view shows exactly what a test send
+to it posts: the default JSON payload (including `iconUrl`), or the endpoint's saved
+payload template with its headers (basic auth credentials are not shown). Test sends
+use saved templates, so save template edits before testing them.
 Disabled endpoints can be tested before enabling automatic delivery.
 The **Webhook logs** tab lists every triggered webhook (automatic deliveries,
 retries, and test sends), newest first, with the HTTP status or error, attempt
@@ -345,6 +349,9 @@ API supports:
   Entries are ordered newest first by `publishedAt`, then `updatedAt`, then import time.
   Responses contain `entries`, `total`, `offset`, and `limit`; each entry contains
   its browser `id`, `feedUrl`, `importedAt` (epoch milliseconds), and `payload`.
+* `GET /api/entry-request?entryId=<browser id>&webhookUrl=<configured URL>` to render
+  the request a test send would make: `template` (or `null` for the default payload),
+  `format`, `contentType`, `headers` (credentials redacted), and `body`.
 * `POST /api/test-send` with `{"entryId":"<browser id>","webhookUrl":"<configured URL>"}`
   for an immediate test delivery. Success returns the receiver's `statusCode` and
   the test `deliveryId`; receiver/network failures return HTTP 502 with an error.

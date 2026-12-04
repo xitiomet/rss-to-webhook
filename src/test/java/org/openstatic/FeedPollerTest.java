@@ -261,6 +261,12 @@ class FeedPollerTest
                 poller.testSend(entryId, fixtures.url("/xml"));
                 assertEquals(xmlBodies.getFirst(), xmlBodies.getLast(), "Test sends use the endpoint's template");
                 assertEquals(xmlAuth.getFirst(), xmlAuth.getLast(), "Test sends use the template's credentials");
+                JsonNode shown = poller.entryRequest(entryId, fixtures.url("/xml"));
+                assertEquals("Atom", shown.get("template").asText());
+                assertEquals(xmlBodies.getLast(), shown.get("body").asText(), "The entry view shows the body a test send posts");
+                assertFalse(shown.toString().contains("p\u00e4ss"), "Rendered entry requests never reveal the password");
+                JsonNode plain = poller.entryRequest(entryId, fixtures.url("/good"));
+                assertEquals(fixtures.good.getFirst(), JsonFiles.JSON.readTree(plain.get("body").asText()));
                 assertEquals("Story 2", poller.deliveries(0, 1, fixtures.url("/xml"), false)
                     .get("deliveries").get(0).get("title").asText(), "The log still shows the entry title");
             }
