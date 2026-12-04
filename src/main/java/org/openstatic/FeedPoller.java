@@ -294,7 +294,7 @@ final class FeedPoller implements AutoCloseable
                 Request request = client.newRequest(delivery.get("webhookUrl").asText())
                     .method("POST").followRedirects(false).timeout(30, TimeUnit.SECONDS)
                     .headers(headers -> headers.put("X-RSS-Delivery-ID", delivery.get("deliveryId").asText()))
-                    .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(body)));
+                    .body(requestBody(body, config.templateFor(webhook)));
                 ContentResponse response = send(request, 64 * 1024);
                 statusCode = response.getStatus();
                 if (response.getStatus() < 200 || response.getStatus() >= 300)
@@ -417,14 +417,44 @@ final class FeedPoller implements AutoCloseable
         return body;
     }
 
+    /** The webhook's body template rendered from the payload, or the payload itself as JSON. */
+    private static StringRequestContent requestBody(JsonNode payload, AppConfig.Template template) throws IOException
+    {
+        if (template == null)
+            return new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(payload));
+        return new StringRequestContent(template.format().contentType, BodyTemplates.render(template, payload));
+    }
+
+    /** Renders an unsaved template with the newest imported entry, or sample values when none exist. */
+    ObjectNode previewTemplate(AppConfig.Template template)
+    {
+        BodyTemplates.validate(template);
+        List<ObjectNode> entries = history;
+        ObjectNode result = JsonFiles.JSON.createObjectNode();
+        JsonNode payload;
+        if (entries.isEmpty())
+        {
+            payload = BodyTemplates.sample();
+            result.put("sample", true);
+        }
+        else
+        {
+            ObjectNode entry = entries.getFirst();
+            payload = outgoing(entry.get("payload"), configs.get(), entry.get("feedUrl").asText());
+            result.put("sample", false).put("entryTitle", entry.get("payload").path("title").asText("(Untitled entry)"));
+        }
+        return result.put("contentType", template.format().contentType).put("body", BodyTemplates.render(template, payload));
+    }
+
     ObjectNode testSend(String entryId, String webhookUrl) throws Exception
     {
-        if (configs.get().webhooks().stream().noneMatch(webhook -> webhook.url().equals(webhookUrl)))
-            throw new IllegalArgumentException("Select a configured webhook endpoint");
+        AppConfig config = configs.get();
+        AppConfig.Webhook webhook = config.webhooks().stream().filter(candidate -> candidate.url().equals(webhookUrl))
+            .findFirst().orElseThrow(() -> new IllegalArgumentException("Select a configured webhook endpoint"));
         ObjectNode imported = history.stream().filter(entry -> entry.get("id").asText().equals(entryId))
             .findFirst().orElseThrow(() -> new IllegalArgumentException("Imported entry not found"));
         String deliveryId = "test-" + UUID.randomUUID();
-        JsonNode body = outgoing(imported.get("payload"), configs.get(), imported.get("feedUrl").asText());
+        JsonNode body = outgoing(imported.get("payload"), config, imported.get("feedUrl").asText());
         long startedAt = clock.millis();
         long started = System.nanoTime();
         Integer statusCode = null;
@@ -433,7 +463,7 @@ final class FeedPoller implements AutoCloseable
             Request request = client.newRequest(webhookUrl).method("POST").followRedirects(false)
                 .timeout(30, TimeUnit.SECONDS)
                 .headers(headers -> headers.put("X-RSS-Delivery-ID", deliveryId).put("X-RSS-Test", "true"))
-                .body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(body)));
+                .body(requestBody(body, config.templateFor(webhook)));
             ContentResponse response = send(request, 64 * 1024);
             statusCode = response.getStatus();
             if (response.getStatus() < 200 || response.getStatus() >= 300)

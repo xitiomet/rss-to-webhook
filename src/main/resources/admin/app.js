@@ -2,13 +2,23 @@
 
 const feeds = document.getElementById('feeds');
 const webhooks = document.getElementById('webhooks');
+const templates = document.getElementById('templates');
 const message = document.getElementById('message');
 const configuration = document.getElementById('configuration');
 // The header button submits the same form from any tab.
 const saveButtons = [document.getElementById('save'), document.getElementById('save-top')];
 const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
 const webhookSelections = new WeakMap();
+// Webhook row -> selected template row (null for the default payload), so renaming a template keeps its endpoints.
+const templateSelections = new WeakMap();
 const feedTitleLookups = new WeakMap();
+const templateVariables = ['feedUrl', 'feedTitle', 'id', 'title', 'link', 'author', 'publishedAt', 'updatedAt',
+    'summary', 'content', 'categories', 'iconUrl'];
+const templateExamples = {
+    json: '{\n  "title": "{{title}}",\n  "url": "{{link}}",\n  "feed": "{{feedTitle}}",\n  "published": "{{publishedAt}}",\n  "icon": "{{iconUrl}}"\n}\n',
+    xml: '<?xml version="1.0" encoding="UTF-8"?>\n<entry>\n  <title>{{title}}</title>\n  <link href="{{link}}"/>\n  <feed>{{feedTitle}}</feed>\n  <published>{{publishedAt}}</published>\n  <summary><![CDATA[{{summary}}]]></summary>\n</entry>\n'
+};
+let lastTemplateBody = null;
 let feedIcons = {};
 let loaded = false;
 let entryOffset = 0;
@@ -95,6 +105,20 @@ function addRow(container, item, isFeed, prepend = false) {
     url.querySelector('input').required = true;
     url.className = 'url-field';
     row.append(url);
+    if (!isFeed) {
+        const body = document.createElement('label');
+        body.className = 'template-field';
+        body.textContent = 'Request body';
+        const select = document.createElement('select');
+        select.className = 'webhook-template';
+        select.addEventListener('change', () => {
+            templateSelections.set(row, select.value === '' ? null : templates.children[Number(select.value)] || null);
+        });
+        body.append(select);
+        row.append(body);
+        templateSelections.set(row, item.template == null ? null : Array.from(templates.children)
+            .find(template => template.querySelector('.template-name').value.trim() === item.template) || null);
+    }
     if (isFeed) {
         const interval = input('Interval (seconds)', 'number', item.intervalSeconds ?? 900, 'interval');
         const field = interval.querySelector('input');
@@ -151,7 +175,151 @@ function addRow(container, item, isFeed, prepend = false) {
     if (prepend) container.prepend(row);
     else container.append(row);
     updateFeedChoices();
+    if (!isFeed) updateTemplateChoices();
     return row;
+}
+
+function addTemplate(item) {
+    const row = document.createElement('div');
+    row.className = 'row template-row';
+    const name = input('Template name', 'text', item.name || '', 'template-name');
+    name.className = 'name-field';
+    const nameInput = name.querySelector('input');
+    nameInput.required = true;
+    nameInput.maxLength = 100;
+    nameInput.placeholder = 'For example: Chat message';
+    const format = document.createElement('label');
+    format.textContent = 'Format';
+    const select = document.createElement('select');
+    select.className = 'template-format';
+    for (const [value, text] of [['json', 'JSON'], ['xml', 'XML']]) select.append(new Option(text, value));
+    select.value = item.format === 'xml' ? 'xml' : 'json';
+    format.append(select);
+    const preview = document.createElement('button');
+    preview.type = 'button';
+    preview.textContent = 'Preview';
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'remove';
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', 'Remove template');
+    const bodyLabel = document.createElement('label');
+    bodyLabel.className = 'template-body-field';
+    bodyLabel.textContent = 'Body';
+    const body = document.createElement('textarea');
+    body.className = 'template-body';
+    body.required = true;
+    body.rows = 10;
+    body.spellcheck = false;
+    body.maxLength = 65536;
+    body.value = item.body ?? templateExamples[select.value];
+    bodyLabel.append(body);
+    const status = document.createElement('p');
+    status.className = 'template-preview-status';
+    status.setAttribute('role', 'status');
+    status.hidden = true;
+    const output = document.createElement('pre');
+    output.className = 'template-preview';
+    output.hidden = true;
+
+    function previewMessage(text, error = false) {
+        status.textContent = text;
+        status.className = error ? 'template-preview-status error' : 'template-preview-status';
+        status.hidden = !text;
+    }
+
+    let previousFormat = select.value;
+    select.addEventListener('change', () => {
+        // Swap the starter example when switching formats, but never replace the user's own body.
+        if (!body.value.trim() || body.value === templateExamples[previousFormat]) body.value = templateExamples[select.value];
+        previousFormat = select.value;
+        previewMessage('');
+        output.hidden = true;
+    });
+    body.addEventListener('focus', () => { lastTemplateBody = body; });
+    preview.addEventListener('click', async () => {
+        preview.disabled = true;
+        previewMessage('Rendering preview...');
+        try {
+            const result = await api('api/template-preview', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ format: select.value, body: body.value })
+            });
+            previewMessage(result.sample
+                ? `Preview with sample values (no entries have been imported yet). Content-Type: ${result.contentType}`
+                : `Preview with the newest imported entry, "${result.entryTitle}". Content-Type: ${result.contentType}`);
+            output.textContent = result.body;
+            output.hidden = false;
+        } catch (error) {
+            previewMessage(error.message, true);
+            output.hidden = true;
+        } finally {
+            preview.disabled = false;
+        }
+    });
+    remove.addEventListener('click', () => {
+        const label = nameInput.value.trim() || 'this template';
+        let affected = 0;
+        for (const webhook of webhooks.children) {
+            if (templateSelections.get(webhook) === row) {
+                templateSelections.set(webhook, null);
+                affected++;
+            }
+        }
+        row.remove();
+        if (lastTemplateBody === body) lastTemplateBody = null;
+        updateTemplateChoices();
+        if (affected) notify(`${affected === 1 ? 'One endpoint' : `${affected} endpoints`} that used "${label}" will now send the default JSON payload. Save to apply.`);
+    });
+    row.append(name, format, preview, remove, bodyLabel, status, output);
+    templates.append(row);
+    updateTemplateChoices();
+    return row;
+}
+
+function updateTemplateChoices() {
+    const rows = Array.from(templates.children);
+    for (const webhook of webhooks.children) {
+        const select = webhook.querySelector('.webhook-template');
+        let selected = templateSelections.get(webhook);
+        if (selected && !rows.includes(selected)) {
+            selected = null;
+            templateSelections.set(webhook, null);
+        }
+        select.replaceChildren(new Option('Default JSON payload', ''));
+        rows.forEach((row, index) => {
+            const name = row.querySelector('.template-name').value.trim() || `Untitled template ${index + 1}`;
+            select.append(new Option(`${name} (${row.querySelector('.template-format').value.toUpperCase()})`, String(index)));
+        });
+        select.value = selected ? String(rows.indexOf(selected)) : '';
+    }
+}
+
+function readTemplates() {
+    return Array.from(templates.children, row => ({
+        name: row.querySelector('.template-name').value.trim(),
+        format: row.querySelector('.template-format').value,
+        body: row.querySelector('.template-body').value
+    }));
+}
+
+const variableList = document.getElementById('template-variables');
+for (const name of templateVariables) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'variable';
+    chip.textContent = `{{${name}}}`;
+    chip.addEventListener('click', () => {
+        const target = lastTemplateBody?.isConnected ? lastTemplateBody : templates.querySelector('.template-body');
+        if (!target) {
+            notify('Add a template first, then click a variable to insert it.', true);
+            return;
+        }
+        target.focus();
+        target.setRangeText(chip.textContent, target.selectionStart, target.selectionEnd, 'end');
+    });
+    variableList.append(chip);
 }
 
 function titleMessage(row, text, error = false) {
@@ -320,6 +488,8 @@ function readRows(container, isFeed) {
                     .filter(feed => selection.feeds.has(feed))
                     .map(feed => feed.querySelector('.url').value.trim());
             }
+            const template = templateSelections.get(row);
+            if (template?.isConnected) item.template = template.querySelector('.template-name').value.trim();
         }
         return item;
     });
@@ -600,6 +770,8 @@ document.getElementById('next-entries').addEventListener('click', () => {
 });
 document.getElementById('add-feed').addEventListener('click', () => addRow(feeds, {}, true, true).querySelector('.url').focus());
 document.getElementById('add-webhook').addEventListener('click', () => addRow(webhooks, {}, false));
+document.getElementById('add-template').addEventListener('click', () => addTemplate({}).querySelector('.template-name').focus());
+templates.addEventListener('input', updateTemplateChoices);
 document.getElementById('refresh').addEventListener('click', refreshStatus);
 function focusInvalidField() {
     const invalid = configuration.querySelector(':invalid');
@@ -628,7 +800,7 @@ configuration.addEventListener('submit', async event => {
         const config = await api('api/config', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ feeds: readRows(feeds, true), webhooks: readRows(webhooks, false) })
+            body: JSON.stringify({ feeds: readRows(feeds, true), webhooks: readRows(webhooks, false), templates: readTemplates() })
         });
         updateEntryControls(config);
         notify('Configuration saved. The poller will pick up your changes automatically.');
@@ -646,7 +818,10 @@ async function load() {
         const config = await api('api/config');
         feeds.replaceChildren();
         webhooks.replaceChildren();
+        templates.replaceChildren();
         config.feeds.forEach(feed => addRow(feeds, feed, true));
+        // Templates first, so webhook rows can resolve their template by name.
+        (config.templates || []).forEach(addTemplate);
         config.webhooks.forEach(webhook => addRow(webhooks, webhook, false));
         updateEntryControls(config);
         loaded = true;

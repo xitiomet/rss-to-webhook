@@ -20,6 +20,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 class AdminServletTest
 {
     @TempDir Path directory;
@@ -349,7 +353,7 @@ class AdminServletTest
     private static void assertTabMarkup(String html)
     {
         assertEquals(1, Pattern.compile("role=\"tablist\"").matcher(html).results().count());
-        assertEquals(5, Pattern.compile("role=\"tabpanel\"").matcher(html).results().count());
+        assertEquals(6, Pattern.compile("role=\"tabpanel\"").matcher(html).results().count());
         Matcher tabs = Pattern.compile("<button\\b(?=[^>]*\\brole=\"tab\")(?=[^>]*\\bid=\"([^\"]+)\")"
             + "(?=[^>]*\\baria-controls=\"([^\"]+)\")(?=[^>]*\\baria-selected=\"(true|false)\")[^>]*>").matcher(html);
         Set<String> tabIds = new HashSet<>();
@@ -372,7 +376,7 @@ class AdminServletTest
             if (selected)
                 selectedCount++;
         }
-        assertEquals(5, tabIds.size());
+        assertEquals(6, tabIds.size());
         assertEquals(1, selectedCount);
     }
 
@@ -411,6 +415,86 @@ class AdminServletTest
         return client.send(HttpRequest.newBuilder(URI.create(base + "/api/config"))
             .header("Cookie", auth).header("Origin", origin).header("Content-Type", contentType)
             .PUT(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void bodyTemplatesValidateRoundTripAndAreKeptWhenOmitted() throws Exception
+    {
+        ObjectNode valid = templateConfig("json", "{\"text\": \"\\\"{{ title }}\\\" {{content.0.value}} {{categories}}\"}");
+        ((ArrayNode) valid.get("templates")).addObject().put("name", "Atom").put("format", "xml")
+            .put("body", "<e link=\"{{link}}\"><![CDATA[{{summary}}]]></e>");
+        ((ArrayNode) valid.get("webhooks")).addObject().put("url", "https://example.org/hook").put("template", " T ");
+        AppConfig parsed = AppConfig.parse(valid);
+        assertEquals(parsed.templates().getFirst(), parsed.templateFor(parsed.webhooks().getFirst()));
+        assertEquals(parsed, AppConfig.parse(parsed.toJson()));
+
+        ObjectNode duplicate = templateConfig("json", "{}");
+        ((ArrayNode) duplicate.get("templates")).add(duplicate.get("templates").get(0).deepCopy());
+        ObjectNode unknownReference = templateConfig("json", "{}");
+        ((ArrayNode) unknownReference.get("webhooks")).addObject().put("url", "https://example.org/hook").put("template", "Other");
+        ObjectNode unnamed = templateConfig("json", "{}");
+        ((ObjectNode) unnamed.get("templates").get(0)).put("name", " ");
+        for (ObjectNode invalid : new ObjectNode[] {
+            templateConfig("json", "{\"t\": \"{{tittle}}\"}"),
+            templateConfig("json", "{\"t\": {{title}}}"),
+            templateConfig("json", "{\"t\": \"say \\\"hi\\\"\", \"u\": {{title}}}"),
+            templateConfig("json", "{\"t\": \"{{title\"}"),
+            templateConfig("json", " "),
+            templateConfig("xml", "<e>{{title}}</f>"),
+            templateConfig("yaml", "t: {{title}}"),
+            duplicate, unknownReference, unnamed
+        })
+            assertThrows(IllegalArgumentException.class, () -> AppConfig.parse(invalid), invalid.toString());
+
+        ConfigStore config = new ConfigStore(directory.resolve("templates.json"));
+        try (FeedPoller poller = new FeedPoller(config); HttpClient client = HttpClient.newHttpClient())
+        {
+            Server server = RSStoWebhookMain.createServer("127.0.0.1", 0, config, poller, "pw");
+            try
+            {
+                server.start();
+                String base = "http://127.0.0.1:" + ((ServerConnector) server.getConnectors()[0]).getLocalPort();
+                String auth = login(client, base, "pw").headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
+                HttpResponse<String> preview = postPreview(client, base, auth, "{\"format\":\"xml\",\"body\":\"<t a='{{title}}'/>\"}");
+                assertEquals(200, preview.statusCode(), preview.body());
+                JsonNode result = JsonFiles.JSON.readTree(preview.body());
+                assertTrue(result.get("sample").asBoolean(), "Without imported entries the preview uses sample values");
+                assertEquals("application/xml", result.get("contentType").asText());
+                assertTrue(result.get("body").asText().startsWith("<t a='Sample &quot;quoted&quot; &lt;b&gt;"), result.get("body").asText());
+                HttpResponse<String> rejected = postPreview(client, base, auth, "{\"format\":\"json\",\"body\":\"{\\\"t\\\": {{title}}}\"}");
+                assertEquals(400, rejected.statusCode());
+                assertTrue(JsonFiles.JSON.readTree(rejected.body()).get("error").asText().contains("{{title}} must be inside a quoted string"));
+
+                ObjectNode full = templateConfig("json", "{\"t\": \"{{title}}\"}");
+                ((ArrayNode) full.get("webhooks")).addObject().put("url", "https://example.org/hook").put("template", "T");
+                assertEquals(200, put(client, base, auth, full.toString(), base, "application/json").statusCode());
+                full.remove("templates");
+                HttpResponse<String> kept = put(client, base, auth, full.toString(), base, "application/json");
+                assertEquals(200, kept.statusCode(), "Omitting templates keeps the saved ones: " + kept.body());
+                assertEquals(1, config.get().templates().size());
+                assertEquals("T", config.get().webhooks().getFirst().template());
+            }
+            finally
+            {
+                server.stop();
+            }
+        }
+    }
+
+    private static ObjectNode templateConfig(String format, String body)
+    {
+        ObjectNode root = JsonFiles.JSON.createObjectNode();
+        root.putArray("feeds");
+        root.putArray("webhooks");
+        root.putArray("templates").addObject().put("name", "T").put("format", format).put("body", body);
+        return root;
+    }
+
+    private static HttpResponse<String> postPreview(HttpClient client, String base, String auth, String body) throws Exception
+    {
+        return client.send(HttpRequest.newBuilder(URI.create(base + "/api/template-preview"))
+            .header("Cookie", auth).header("Origin", base).header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     @Test

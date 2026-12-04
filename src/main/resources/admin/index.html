@@ -19,6 +19,7 @@
     <div class="tabs" role="tablist" aria-label="Admin sections">
         <button id="tab-feeds" type="button" role="tab" aria-controls="panel-feeds" aria-selected="true" tabindex="0">RSS &amp; Atom feeds</button>
         <button id="tab-webhooks" type="button" role="tab" aria-controls="panel-webhooks" aria-selected="false" tabindex="-1">Webhook endpoints</button>
+        <button id="tab-templates" type="button" role="tab" aria-controls="panel-templates" aria-selected="false" tabindex="-1">Body templates</button>
         <button id="tab-entries" type="button" role="tab" aria-controls="panel-entries" aria-selected="false" tabindex="-1">Imported entries</button>
         <button id="tab-log" type="button" role="tab" aria-controls="panel-log" aria-selected="false" tabindex="-1">Webhook logs</button>
         <button id="tab-status" type="button" role="tab" aria-controls="panel-status" aria-selected="false" tabindex="-1">Delivery status</button>
@@ -32,7 +33,16 @@
             <div class="section-heading"><div><h2>Webhook endpoints</h2><p>Choose which feeds send new entries to each endpoint.</p></div><button id="add-webhook" type="button">+ Add webhook</button></div>
             <div id="webhooks" class="rows"></div>
         </section>
-        <div class="actions"><p>Changes take effect after saving. Disabling or deselecting pauses queued deliveries; removing a feed or endpoint discards them.</p><button id="save" class="primary" type="submit" disabled>Save configuration</button></div>
+        <section id="panel-templates" role="tabpanel" aria-labelledby="tab-templates" tabindex="0" hidden>
+            <div class="section-heading"><div><h2>Body templates</h2><p>Write custom JSON or XML request bodies, then choose a template for each endpoint on the Webhook endpoints tab.</p></div><button id="add-template" type="button">+ Add template</button></div>
+            <div class="template-help">
+                <p>Variables use the default payload's field names. Click one to insert it into the template you are editing:</p>
+                <div id="template-variables" class="variables"></div>
+                <p class="hint">Values are escaped for the template's format, so in JSON place variables inside quoted strings, for example <code>"title": "{{title}}"</code>. In XML, variables inside a <code>&lt;![CDATA[ ]]&gt;</code> section are left unescaped. Reach nested values with dots, such as <code>{{content.0.value}}</code> or <code>{{categories.0}}</code>. Lists of text are joined with commas, and missing values are empty. <code>{{iconUrl}}</code> needs a public URL in Settings.</p>
+            </div>
+            <div id="templates" class="rows"></div>
+        </section>
+        <div class="actions"><p>Changes take effect after saving. Disabling or deselecting pauses queued deliveries; removing a feed or endpoint discards them. Template changes also apply to queued deliveries.</p><button id="save" class="primary" type="submit" disabled>Save configuration</button></div>
     </form>
     <section id="panel-entries" role="tabpanel" aria-labelledby="tab-entries" tabindex="0" hidden>
         <div class="section-heading"><div><h2>Imported entries</h2><p>Browse saved entries, inspect their JSON, and send a one-off test.</p></div><button id="refresh-entries" type="button">Refresh entries</button></div>

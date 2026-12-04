@@ -4,6 +4,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -11,8 +12,41 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /** {@code publicUrl} is the externally reachable admin URL ending in "/", or "" when unset. */
-record AppConfig(List<Feed> feeds, List<Webhook> webhooks, String publicUrl)
+record AppConfig(List<Feed> feeds, List<Webhook> webhooks, List<Template> templates, String publicUrl)
 {
+    static final int MAX_TEMPLATE_NAME = 100;
+    static final int MAX_TEMPLATE_BODY = 64 * 1024;
+
+    enum Format
+    {
+        JSON("application/json"), XML("application/xml");
+
+        final String contentType;
+
+        Format(String contentType)
+        {
+            this.contentType = contentType;
+        }
+
+        String id()
+        {
+            return name().toLowerCase(Locale.ROOT);
+        }
+
+        static Format parse(String id)
+        {
+            for (Format format : values())
+                if (format.id().equals(id))
+                    return format;
+            throw new IllegalArgumentException("Template format must be \"json\" or \"xml\"");
+        }
+    }
+
+    /** A named webhook body; {@code {{field}}} placeholders are filled from the entry payload. */
+    record Template(String name, Format format, String body)
+    {
+    }
+
     static final int DEFAULT_INTERVAL = 900;
     record Feed(String url, String name, int intervalSeconds, boolean enabled)
     {
@@ -22,7 +56,8 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, String publicUrl)
         }
     }
 
-    record Webhook(String url, boolean enabled, List<String> feedUrls)
+    /** {@code template} names a body template, or is null for the default JSON payload. */
+    record Webhook(String url, boolean enabled, List<String> feedUrls, String template)
     {
         Webhook
         {
@@ -30,9 +65,14 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, String publicUrl)
                 feedUrls = List.copyOf(feedUrls);
         }
 
+        Webhook(String url, boolean enabled, List<String> feedUrls)
+        {
+            this(url, enabled, feedUrls, null);
+        }
+
         Webhook(String url, boolean enabled)
         {
-            this(url, enabled, null);
+            this(url, enabled, null, null);
         }
 
         boolean receives(String feedUrl)
@@ -45,17 +85,31 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, String publicUrl)
     {
         feeds = List.copyOf(feeds);
         webhooks = List.copyOf(webhooks);
+        templates = List.copyOf(templates);
         publicUrl = publicUrl == null ? "" : publicUrl;
+    }
+
+    AppConfig(List<Feed> feeds, List<Webhook> webhooks, String publicUrl)
+    {
+        this(feeds, webhooks, List.of(), publicUrl);
     }
 
     AppConfig(List<Feed> feeds, List<Webhook> webhooks)
     {
-        this(feeds, webhooks, "");
+        this(feeds, webhooks, List.of(), "");
     }
 
     AppConfig withPublicUrl(String url)
     {
-        return new AppConfig(feeds, webhooks, url);
+        return new AppConfig(feeds, webhooks, templates, url);
+    }
+
+    /** The webhook's body template, or null when it uses the default JSON payload. */
+    Template templateFor(Webhook webhook)
+    {
+        if (webhook.template() == null)
+            return null;
+        return templates.stream().filter(template -> template.name().equals(webhook.template())).findFirst().orElse(null);
     }
 
     static AppConfig empty()
@@ -66,7 +120,7 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, String publicUrl)
     static AppConfig parse(JsonNode root)
     {
         requireObject(root, "Configuration");
-        rejectUnknown(root, Set.of("feeds", "webhooks", "publicUrl"));
+        rejectUnknown(root, Set.of("feeds", "webhooks", "templates", "publicUrl"));
         List<Feed> feeds = new ArrayList<>();
         Set<String> feedUrls = new HashSet<>();
         for (JsonNode feed : array(root, "feeds"))
@@ -87,21 +141,69 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, String publicUrl)
                 throw new IllegalArgumentException("Polling interval must be between 60 and 86400 seconds");
             feeds.add(new Feed(url, name == null ? "" : name.textValue().trim(), seconds, enabled(feed)));
         }
+        List<Template> templates = new ArrayList<>();
+        Set<String> templateNames = new HashSet<>();
+        if (root.has("templates"))
+        {
+            for (JsonNode template : array(root, "templates"))
+            {
+                Template parsed = template(template);
+                if (!templateNames.add(parsed.name()))
+                    throw new IllegalArgumentException("Duplicate body template name: " + parsed.name());
+                templates.add(parsed);
+            }
+        }
         List<Webhook> webhooks = new ArrayList<>();
         Set<String> webhookUrls = new HashSet<>();
         for (JsonNode webhook : array(root, "webhooks"))
         {
             requireObject(webhook, "Webhook");
-            rejectUnknown(webhook, Set.of("url", "enabled", "feedUrls"));
+            rejectUnknown(webhook, Set.of("url", "enabled", "feedUrls", "template"));
             String url = url(webhook);
             if (!webhookUrls.add(url))
                 throw new IllegalArgumentException("Duplicate webhook URL: " + url);
-            webhooks.add(new Webhook(url, enabled(webhook), selectedFeeds(webhook, feedUrls)));
+            JsonNode template = webhook.get("template");
+            if (template != null && !template.isNull() && !template.isTextual())
+                throw new IllegalArgumentException("Webhook template must be a string");
+            String templateName = template == null || template.isNull() ? null : template.textValue().trim();
+            if (templateName != null && !templateNames.contains(templateName))
+                throw new IllegalArgumentException("Unknown body template for webhook " + url + ": " + templateName);
+            webhooks.add(new Webhook(url, enabled(webhook), selectedFeeds(webhook, feedUrls), templateName));
         }
         JsonNode publicUrl = root.get("publicUrl");
         if (publicUrl != null && !publicUrl.isTextual())
             throw new IllegalArgumentException("publicUrl must be a string");
-        return new AppConfig(feeds, webhooks, publicUrl == null ? "" : validatePublicUrl(publicUrl.textValue()));
+        return new AppConfig(feeds, webhooks, templates, publicUrl == null ? "" : validatePublicUrl(publicUrl.textValue()));
+    }
+
+    private static Template template(JsonNode node)
+    {
+        requireObject(node, "Body template");
+        rejectUnknown(node, Set.of("name", "format", "body"));
+        JsonNode name = node.get("name");
+        if (name == null || !name.isTextual() || name.textValue().isBlank())
+            throw new IllegalArgumentException("Every body template needs a name");
+        String trimmed = name.textValue().trim();
+        if (trimmed.length() > MAX_TEMPLATE_NAME)
+            throw new IllegalArgumentException("Body template names are limited to " + MAX_TEMPLATE_NAME + " characters");
+        JsonNode format = node.get("format");
+        if (format == null || !format.isTextual())
+            throw new IllegalArgumentException("Body template \"" + trimmed + "\" needs a format of \"json\" or \"xml\"");
+        JsonNode body = node.get("body");
+        if (body == null || !body.isTextual())
+            throw new IllegalArgumentException("Body template \"" + trimmed + "\" body must be a string");
+        if (body.textValue().length() > MAX_TEMPLATE_BODY)
+            throw new IllegalArgumentException("Body template \"" + trimmed + "\" exceeds " + MAX_TEMPLATE_BODY + " characters");
+        Template template = new Template(trimmed, Format.parse(format.textValue()), body.textValue());
+        try
+        {
+            BodyTemplates.validate(template);
+        }
+        catch (IllegalArgumentException e)
+        {
+            throw new IllegalArgumentException("Body template \"" + trimmed + "\": " + e.getMessage(), e);
+        }
+        return template;
     }
 
     /** Validates a public mount URL and normalizes it to end with "/"; blank clears it. */
@@ -134,7 +236,12 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, String publicUrl)
                 ArrayNode selected = node.putArray("feedUrls");
                 webhook.feedUrls().forEach(selected::add);
             }
+            if (webhook.template() != null)
+                node.put("template", webhook.template());
         }
+        ArrayNode templateNodes = root.putArray("templates");
+        for (Template template : templates)
+            templateNodes.addObject().put("name", template.name()).put("format", template.format().id()).put("body", template.body());
         return root;
     }
 

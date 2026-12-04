@@ -74,13 +74,19 @@ final class FeedReader
 
     private static SyndFeed readFeed(byte[] xml) throws Exception
     {
+        return new SyndFeedInput().build(secureBuilder().build(new ByteArrayInputStream(xml)));
+    }
+
+    /** A parser that rejects DOCTYPEs and never resolves external entities. */
+    static SAXBuilder secureBuilder() throws Exception
+    {
         SAXBuilder builder = new SAXBuilder();
         builder.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         builder.setFeature("http://xml.org/sax/features/external-general-entities", false);
         builder.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
         builder.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
         builder.setExpandEntities(false);
-        return new SyndFeedInput().build(builder.build(new ByteArrayInputStream(xml)));
+        return builder;
     }
 
     static String hash(String value)

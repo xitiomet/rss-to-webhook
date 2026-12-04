@@ -141,11 +141,40 @@ final class AdminServlet extends HttpServlet
         {
             feedTitle(request, response);
         }
+        else if ("POST".equals(method) && "/api/template-preview".equals(path))
+        {
+            templatePreview(request, response);
+        }
         else
         {
             response.setHeader("Allow", "/api/config".equals(path) || "/api/settings".equals(path) ? "GET, PUT"
-                : "/api/test-send".equals(path) || "/api/feed-title".equals(path) ? "POST" : "GET");
+                : "/api/test-send".equals(path) || "/api/feed-title".equals(path)
+                || "/api/template-preview".equals(path) ? "POST" : "GET");
             error(response, 405, "Method not allowed");
+        }
+    }
+
+    private void templatePreview(HttpServletRequest request, HttpServletResponse response) throws IOException
+    {
+        JsonNode body = readBody(request, response);
+        if (body == null)
+            return;
+        if (!body.isObject() || !body.path("format").isTextual() || !body.path("body").isTextual() || body.size() != 2)
+        {
+            error(response, 400, "Provide format and body strings");
+            return;
+        }
+        try
+        {
+            if (body.get("body").textValue().length() > AppConfig.MAX_TEMPLATE_BODY)
+                throw new IllegalArgumentException("Body templates are limited to " + AppConfig.MAX_TEMPLATE_BODY + " characters");
+            AppConfig.Template template = new AppConfig.Template("preview",
+                AppConfig.Format.parse(body.get("format").textValue()), body.get("body").textValue());
+            json(response, 200, poller.previewTemplate(template));
+        }
+        catch (IllegalArgumentException e)
+        {
+            error(response, 400, e.getMessage());
         }
     }
 
@@ -277,6 +306,13 @@ final class AdminServlet extends HttpServlet
         JsonNode body = readBody(request, response);
         if (body == null)
             return;
+        // Like publicUrl, omitted templates are kept, so older scripts that only send feeds/webhooks don't drop them.
+        if (body.isObject() && !body.has("templates"))
+        {
+            ObjectNode merged = ((ObjectNode) body).deepCopy();
+            merged.set("templates", configs.get().toJson().get("templates"));
+            body = merged;
+        }
         AppConfig replacement;
         try
         {

@@ -208,6 +208,53 @@ class FeedPollerTest
     }
 
     @Test
+    void bodyTemplatesAreRenderedAndEscapedForDeliveriesAndTestSends() throws Exception
+    {
+        try (Fixtures fixtures = new Fixtures())
+        {
+            List<String> xmlBodies = new CopyOnWriteArrayList<>();
+            List<String> xmlTypes = new CopyOnWriteArrayList<>();
+            fixtures.server.createContext("/xml", exchange -> {
+                xmlTypes.add(exchange.getRequestHeaders().getFirst("Content-Type"));
+                xmlBodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                Fixtures.respond(exchange, 204, "");
+            });
+            String feed = fixtures.url("/feed");
+            AppConfig.Template chat = new AppConfig.Template("Chat", AppConfig.Format.JSON,
+                "{\"text\": \"caf\u00e9 {{title}}: {{summary}}\", \"missing\": \"{{content.0.value}}\"}");
+            AppConfig.Template atom = new AppConfig.Template("Atom", AppConfig.Format.XML,
+                "<entry title=\"{{title}}\"><summary>{{summary}}</summary><raw><![CDATA[{{summary}}]]></raw></entry>");
+            ConfigStore config = new ConfigStore(directory.resolve("templates.json"));
+            config.save(new AppConfig(List.of(new AppConfig.Feed(feed, 60, true)),
+                List.of(new AppConfig.Webhook(fixtures.url("/good"), true, null, "Chat"),
+                    new AppConfig.Webhook(fixtures.url("/xml"), true, null, "Atom")),
+                List.of(chat, atom), ""));
+            TestClock clock = new TestClock();
+            try (FeedPoller poller = new FeedPoller(config, clock))
+            {
+                poller.tick();
+                clock.advance(60);
+                fixtures.version = 2;
+                poller.tick();
+                // The feed's CDATA description keeps its literal "&amp;", so it is escaped again in XML text.
+                String summary = "<p>News &amp; updates</p>";
+                JsonNode body = fixtures.good.getFirst();
+                assertEquals("caf\u00e9 Story 2: " + summary, body.get("text").asText());
+                assertEquals("", body.get("missing").asText(), "Missing values render as empty strings");
+                assertEquals(2, body.size(), "Only the template's fields are sent");
+                assertTrue(xmlTypes.getFirst().startsWith("application/xml"), xmlTypes.getFirst());
+                assertEquals("<entry title=\"Story 2\"><summary>&lt;p&gt;News &amp;amp; updates&lt;/p&gt;</summary>"
+                    + "<raw><![CDATA[" + summary + "]]></raw></entry>", xmlBodies.getFirst());
+                String entryId = poller.entries(0, 1, feed).get("entries").get(0).get("id").asText();
+                poller.testSend(entryId, fixtures.url("/xml"));
+                assertEquals(xmlBodies.getFirst(), xmlBodies.getLast(), "Test sends use the endpoint's template");
+                assertEquals("Story 2", poller.deliveries(0, 1, fixtures.url("/xml"), false)
+                    .get("deliveries").get(0).get("title").asText(), "The log still shows the entry title");
+            }
+        }
+    }
+
+    @Test
     void baselineConditionalFetchAndDurableIndependentRetries() throws Exception
     {
         try (Fixtures fixtures = new Fixtures())

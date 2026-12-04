@@ -30,7 +30,7 @@ current page address. When set, webhook payloads include an `iconUrl` for the
 feed's cached icon, and cached icons under `res/` can be fetched without signing in
 so webhook receivers can display them. Edits remain in place when switching
 tabs; **Save configuration** (at the bottom of the form or beside **Settings** at the
-top of every tab) saves both lists. The **Delivery status** tab shows
+top of every tab) saves feeds, endpoints, and body templates. The **Delivery status** tab shows
 fetch errors, known entry counts, and pending delivery failures.
 The **Imported entries** tab lists saved entries (including the initial baseline)
 newest first by publication date (or updated date, or import time for undated
@@ -121,7 +121,15 @@ saved atomically by the web interface:
     {
       "url": "https://example.org/webhook",
       "enabled": true,
-      "feedUrls": ["https://example.org/feed.xml"]
+      "feedUrls": ["https://example.org/feed.xml"],
+      "template": "Chat message"
+    }
+  ],
+  "templates": [
+    {
+      "name": "Chat message",
+      "format": "json",
+      "body": "{\"text\": \"{{feedTitle}}: {{title}} {{link}}\"}"
     }
   ],
   "publicUrl": "https://openstatic.org/rsstowebhook/"
@@ -144,12 +152,17 @@ selected URL must be unique and match a configured feed. Renaming a feed keeps
 its selections; changing its URL is treated as removing the old feed and adding
 a new one.
 
+`templates` and each webhook's `template` are optional. A webhook without a
+`template` sends the default JSON payload; otherwise `template` must name a
+configured body template (see [Body templates](#body-templates)).
+
 * The **first successful scan** of a feed records its current entries without
   sending them. Later unseen entries are sent; adding a webhook does not backfill.
 * Imported payloads are saved as `entries/<id>.json` and available after restart.
   They preserve the entry as first imported; later edits with the same ID do not
   replace the saved payload. Removing a feed also removes its imported history.
-* Manual test sends use the same JSON payload and report the receiver's HTTP
+* Manual test sends use the same body as automatic deliveries (the endpoint's body
+  template, if any) and report the receiver's HTTP
   result immediately, even when the feed is not selected for that endpoint.
   They do not modify deduplication or automatic delivery queues,
   and are not retried automatically. Each test has a fresh `X-RSS-Delivery-ID`
@@ -223,7 +236,8 @@ Passwords are never written to either file.
 
 ### Webhook payload
 
-Each POST has `Content-Type: application/json` and represents one normalized entry:
+Each POST has `Content-Type: application/json` and represents one normalized entry,
+unless the endpoint uses a [body template](#body-templates):
 
 ```json
 {
@@ -248,12 +262,58 @@ setting. Missing scalar fields are `null`; content/categories are arrays. Dates 
 ISO-8601 strings. This is an entry-oriented RSS/Atom normalization, not a
 lossless conversion of every vendor-specific XML extension.
 
+### Body templates
+
+The **Body templates** tab defines named JSON or XML request bodies; each webhook
+endpoint's **Request body** selector chooses the default JSON payload or one of the
+templates. Templates use the payload's field names as variables, for example:
+
+```json
+{
+  "content": "New on {{feedTitle}}: {{title}}",
+  "url": "{{link}}",
+  "avatar_url": "{{iconUrl}}"
+}
+```
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<entry>
+  <title>{{title}}</title>
+  <link href="{{link}}"/>
+  <summary><![CDATA[{{summary}}]]></summary>
+</entry>
+```
+
+* Available variables: `{{feedUrl}}`, `{{feedTitle}}`, `{{id}}`, `{{title}}`,
+  `{{link}}`, `{{author}}`, `{{publishedAt}}`, `{{updatedAt}}`, `{{summary}}`,
+  `{{content}}`, `{{categories}}`, and `{{iconUrl}}`. Dots reach nested values,
+  such as `{{content.0.value}}` or `{{categories.0}}`. Lists of text are joined with
+  `, `, other lists/objects are inserted as compact JSON text, and missing or `null`
+  values are empty.
+* Values are escaped for the format. In JSON every variable must be inside a quoted
+  string. In XML values are entity-escaped, except inside `<![CDATA[ ]]>` sections,
+  where they are inserted as-is (with any `]]>` split safely). Characters XML cannot
+  represent are dropped.
+* JSON templates are sent as `application/json` and XML as `application/xml`, encoded
+  as UTF-8.
+* Saving rejects unknown variables and templates that would not produce valid JSON
+  or well-formed XML. **Preview** renders a template with the newest imported entry
+  (or sample values before any entry is imported) without saving it.
+* Templates are applied when each request is sent, so edits also affect queued
+  retries. Template names must be unique; renaming one in the interface keeps its
+  endpoints selected, and removing it switches them to the default payload.
+
 Scripts can authenticate with `POST /login` and `{"password":"..."}`, then send the
 returned `rsswh_session` cookie; `POST /logout` ends the session. The authenticated
 API supports:
 
 * `GET /api/config` and `PUT /api/config` to read/save configuration. A saved
-  configuration without `publicUrl` keeps the current public URL.
+  configuration without `publicUrl` keeps the current public URL, and one without
+  `templates` keeps the current body templates.
+* `POST /api/template-preview` with `{"format":"json","body":"..."}` to render an
+  unsaved body template. It returns `body`, `contentType`, `sample` (true when sample
+  values were used), and otherwise the `entryTitle` used; invalid templates return HTTP 400.
 * `GET /api/settings` and `PUT /api/settings` with `{"publicUrl":"https://..."}`
   to read/save global settings; an empty string clears the public URL.
 * `POST /api/feed-title` with `{"url":"<feed URL>"}` to look up a feed's title
