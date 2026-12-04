@@ -901,6 +901,9 @@
       "glob": "rss-to-webhook.ico"
     },
     {
+      "glob": "icon-128.png"
+    },
+    {
       "glob": "simplelogger.properties"
     },
     {

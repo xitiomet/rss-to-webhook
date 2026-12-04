@@ -108,7 +108,7 @@ function addRow(container, item, isFeed, prepend = false) {
     if (!isFeed) {
         const body = document.createElement('label');
         body.className = 'template-field';
-        body.textContent = 'Request body';
+        body.textContent = 'Payload template';
         const select = document.createElement('select');
         select.className = 'webhook-template';
         select.addEventListener('change', () => {
@@ -244,12 +244,12 @@ function addTemplate(item) {
             const result = await api('api/template-preview', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ format: select.value, body: body.value })
+                body: JSON.stringify(readTemplate(row))
             });
             previewMessage(result.sample
-                ? `Preview with sample values (no entries have been imported yet). Content-Type: ${result.contentType}`
-                : `Preview with the newest imported entry, "${result.entryTitle}". Content-Type: ${result.contentType}`);
-            output.textContent = result.body;
+                ? 'Preview with sample values (no entries have been imported yet):'
+                : `Preview with the newest imported entry, "${result.entryTitle}":`);
+            output.textContent = `${result.headers.map(header => `${header.name}: ${header.value}`).join('\n')}\n\n${result.body}`;
             output.hidden = false;
         } catch (error) {
             previewMessage(error.message, true);
@@ -272,10 +272,79 @@ function addTemplate(item) {
         updateTemplateChoices();
         if (affected) notify(`${affected === 1 ? 'One endpoint' : `${affected} endpoints`} that used "${label}" will now send the default JSON payload. Save to apply.`);
     });
-    row.append(name, format, preview, remove, bodyLabel, status, output);
+    row.append(name, format, preview, remove, bodyLabel, templateHeaders(item.headers || []),
+        templateAuth(item.username || '', item.password || ''), status, output);
     templates.append(row);
     updateTemplateChoices();
     return row;
+}
+
+function templateHeaders(headers) {
+    const section = document.createElement('fieldset');
+    section.className = 'template-section';
+    const legend = document.createElement('legend');
+    legend.textContent = 'HTTP headers';
+    const list = document.createElement('div');
+    list.className = 'header-list';
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.textContent = '+ Add header';
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = 'Sent with every request that uses this template. A Content-Type header replaces the format\'s default type.';
+
+    function addHeader(header) {
+        const line = document.createElement('div');
+        line.className = 'header-line';
+        const headerName = document.createElement('input');
+        headerName.className = 'header-name';
+        headerName.placeholder = 'Header name, e.g. X-Api-Key';
+        headerName.setAttribute('aria-label', 'Header name');
+        headerName.autocomplete = 'off';
+        headerName.spellcheck = false;
+        headerName.value = header.name || '';
+        const value = document.createElement('input');
+        value.className = 'header-value';
+        value.placeholder = 'Value';
+        value.setAttribute('aria-label', 'Header value');
+        value.autocomplete = 'off';
+        value.spellcheck = false;
+        value.value = header.value || '';
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'remove';
+        remove.textContent = 'Remove';
+        remove.setAttribute('aria-label', 'Remove header');
+        remove.addEventListener('click', () => line.remove());
+        line.append(headerName, value, remove);
+        list.append(line);
+        return line;
+    }
+
+    headers.forEach(addHeader);
+    add.addEventListener('click', () => addHeader({}).querySelector('.header-name').focus());
+    section.append(legend, list, add, hint);
+    return section;
+}
+
+function templateAuth(username, password) {
+    const section = document.createElement('fieldset');
+    section.className = 'template-section';
+    const legend = document.createElement('legend');
+    legend.textContent = 'Basic authentication';
+    const fields = document.createElement('div');
+    fields.className = 'auth-fields';
+    const user = input('Username', 'text', username, 'template-username');
+    const pass = input('Password', 'password', password, 'template-password');
+    // Keep browsers from filling in the admin sign-in password.
+    user.querySelector('input').autocomplete = 'off';
+    pass.querySelector('input').autocomplete = 'new-password';
+    fields.append(user, pass);
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = 'Leave both empty to send no credentials. Credentials are stored in plain text in rss-to-webhook.json.';
+    section.append(legend, fields, hint);
+    return section;
 }
 
 function updateTemplateChoices() {
@@ -296,12 +365,26 @@ function updateTemplateChoices() {
     }
 }
 
-function readTemplates() {
-    return Array.from(templates.children, row => ({
+function readTemplate(row) {
+    const template = {
         name: row.querySelector('.template-name').value.trim(),
         format: row.querySelector('.template-format').value,
         body: row.querySelector('.template-body').value
-    }));
+    };
+    const headers = Array.from(row.querySelectorAll('.header-line'), line => ({
+        name: line.querySelector('.header-name').value.trim(),
+        value: line.querySelector('.header-value').value.trim()
+    })).filter(header => header.name || header.value);
+    if (headers.length) template.headers = headers;
+    const username = row.querySelector('.template-username').value;
+    const password = row.querySelector('.template-password').value;
+    if (username) template.username = username;
+    if (password) template.password = password;
+    return template;
+}
+
+function readTemplates() {
+    return Array.from(templates.children, readTemplate);
 }
 
 const variableList = document.getElementById('template-variables');

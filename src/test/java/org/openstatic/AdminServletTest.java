@@ -53,7 +53,7 @@ class AdminServletTest
             {
                 server.start();
                 String base = "http://127.0.0.1:" + ((ServerConnector) server.getConnectors()[0]).getLocalPort();
-                for (String path : new String[] { "/style.css", "/login.js" })
+                for (String path : new String[] { "/style.css", "/login.js", "/icon.png" })
                     assertEquals(200, client.send(HttpRequest.newBuilder(URI.create(base + path)).build(),
                         HttpResponse.BodyHandlers.ofString()).statusCode(), "Sign-in page assets must be public");
                 HttpResponse<String> license = client.send(HttpRequest.newBuilder(URI.create(base + "/pngj-license.txt")).build(),
@@ -418,15 +418,18 @@ class AdminServletTest
     }
 
     @Test
-    void bodyTemplatesValidateRoundTripAndAreKeptWhenOmitted() throws Exception
+    void payloadTemplatesValidateRoundTripAndAreKeptWhenOmitted() throws Exception
     {
         ObjectNode valid = templateConfig("json", "{\"text\": \"\\\"{{ title }}\\\" {{content.0.value}} {{categories}}\"}");
-        ((ArrayNode) valid.get("templates")).addObject().put("name", "Atom").put("format", "xml")
-            .put("body", "<e link=\"{{link}}\"><![CDATA[{{summary}}]]></e>");
+        ObjectNode atom = ((ArrayNode) valid.get("templates")).addObject().put("name", "Atom").put("format", "xml")
+            .put("body", "<e link=\"{{link}}\"><![CDATA[{{summary}}]]></e>").put("username", "bob").put("password", "s3cret");
+        atom.putArray("headers").addObject().put("name", " X-Api-Key ").put("value", " key ");
         ((ArrayNode) valid.get("webhooks")).addObject().put("url", "https://example.org/hook").put("template", " T ");
         AppConfig parsed = AppConfig.parse(valid);
         assertEquals(parsed.templates().getFirst(), parsed.templateFor(parsed.webhooks().getFirst()));
+        assertEquals(java.util.List.of(new AppConfig.Header("X-Api-Key", "key")), parsed.templates().get(1).headers());
         assertEquals(parsed, AppConfig.parse(parsed.toJson()));
+        assertFalse(parsed.toJson().get("templates").get(0).has("password"), "Empty credentials are not written");
 
         ObjectNode duplicate = templateConfig("json", "{}");
         ((ArrayNode) duplicate.get("templates")).add(duplicate.get("templates").get(0).deepCopy());
@@ -434,6 +437,11 @@ class AdminServletTest
         ((ArrayNode) unknownReference.get("webhooks")).addObject().put("url", "https://example.org/hook").put("template", "Other");
         ObjectNode unnamed = templateConfig("json", "{}");
         ((ObjectNode) unnamed.get("templates").get(0)).put("name", " ");
+        ObjectNode colonUser = templateConfig("json", "{}");
+        ((ObjectNode) colonUser.get("templates").get(0)).put("username", "a:b");
+        ObjectNode authConflict = withHeaders("Authorization", "Bearer x");
+        ((ObjectNode) authConflict.get("templates").get(0)).put("password", "pw");
+        ObjectNode duplicateHeader = withHeaders("X-Key", "a", "x-key", "b");
         for (ObjectNode invalid : new ObjectNode[] {
             templateConfig("json", "{\"t\": \"{{tittle}}\"}"),
             templateConfig("json", "{\"t\": {{title}}}"),
@@ -442,7 +450,9 @@ class AdminServletTest
             templateConfig("json", " "),
             templateConfig("xml", "<e>{{title}}</f>"),
             templateConfig("yaml", "t: {{title}}"),
-            duplicate, unknownReference, unnamed
+            duplicate, unknownReference, unnamed, colonUser, authConflict, duplicateHeader,
+            withHeaders("Bad Name", "v"), withHeaders("X-Key", "line\r\nInjected: yes"), withHeaders("X-Key", " "),
+            withHeaders("Host", "example.org"), withHeaders("Content-Length", "1"), withHeaders("X-RSS-Delivery-ID", "x")
         })
             assertThrows(IllegalArgumentException.class, () -> AppConfig.parse(invalid), invalid.toString());
 
@@ -461,6 +471,15 @@ class AdminServletTest
                 assertTrue(result.get("sample").asBoolean(), "Without imported entries the preview uses sample values");
                 assertEquals("application/xml", result.get("contentType").asText());
                 assertTrue(result.get("body").asText().startsWith("<t a='Sample &quot;quoted&quot; &lt;b&gt;"), result.get("body").asText());
+                HttpResponse<String> withAuth = postPreview(client, base, auth, "{\"format\":\"json\",\"body\":\"{}\","
+                    + "\"headers\":[{\"name\":\"Content-Type\",\"value\":\"text/plain\"},{\"name\":\"X-Key\",\"value\":\"k\"}],"
+                    + "\"username\":\"bob\",\"password\":\"s3cret\"}");
+                assertEquals(200, withAuth.statusCode(), withAuth.body());
+                JsonNode previewed = JsonFiles.JSON.readTree(withAuth.body());
+                assertEquals("text/plain", previewed.get("contentType").asText());
+                assertEquals("[{\"name\":\"Content-Type\",\"value\":\"text/plain\"},{\"name\":\"X-Key\",\"value\":\"k\"},"
+                    + "{\"name\":\"Authorization\",\"value\":\"Basic (credentials for \\\"bob\\\")\"}]", previewed.get("headers").toString(),
+                    "Previews list the effective headers without revealing the password");
                 HttpResponse<String> rejected = postPreview(client, base, auth, "{\"format\":\"json\",\"body\":\"{\\\"t\\\": {{title}}}\"}");
                 assertEquals(400, rejected.statusCode());
                 assertTrue(JsonFiles.JSON.readTree(rejected.body()).get("error").asText().contains("{{title}} must be inside a quoted string"));
@@ -487,6 +506,15 @@ class AdminServletTest
         root.putArray("feeds");
         root.putArray("webhooks");
         root.putArray("templates").addObject().put("name", "T").put("format", format).put("body", body);
+        return root;
+    }
+
+    private static ObjectNode withHeaders(String... namesAndValues)
+    {
+        ObjectNode root = templateConfig("json", "{}");
+        ArrayNode headers = ((ObjectNode) root.get("templates").get(0)).putArray("headers");
+        for (int i = 0; i < namesAndValues.length; i += 2)
+            headers.addObject().put("name", namesAndValues[i]).put("value", namesAndValues[i + 1]);
         return root;
     }
 

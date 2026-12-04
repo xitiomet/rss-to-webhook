@@ -1,11 +1,14 @@
 package org.openstatic;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -42,10 +45,55 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, List<Template> templa
         }
     }
 
-    /** A named webhook body; {@code {{field}}} placeholders are filled from the entry payload. */
-    record Template(String name, Format format, String body)
+    /** A static HTTP header sent with a template's requests. */
+    record Header(String name, String value)
     {
     }
+
+    /**
+     * A named webhook request: {@code {{field}}} placeholders in the body are filled from the entry payload, and the
+     * headers and optional basic authentication credentials are sent as-is. Empty credentials disable basic auth.
+     */
+    record Template(String name, Format format, String body, List<Header> headers, String username, String password)
+    {
+        Template
+        {
+            headers = headers == null ? List.of() : List.copyOf(headers);
+            username = username == null ? "" : username;
+            password = password == null ? "" : password;
+        }
+
+        Template(String name, Format format, String body)
+        {
+            this(name, format, body, List.of(), "", "");
+        }
+
+        boolean basicAuth()
+        {
+            return !username.isEmpty() || !password.isEmpty();
+        }
+
+        /** A Content-Type header overrides the format's media type. */
+        String contentType()
+        {
+            return headers.stream().filter(header -> header.name().equalsIgnoreCase("Content-Type")).map(Header::value)
+                .findFirst().orElse(format.contentType);
+        }
+
+        /** The Basic Authorization header value, or null without credentials. */
+        String authorization()
+        {
+            if (!basicAuth())
+                return null;
+            return "Basic " + Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    static final int MAX_TEMPLATE_HEADERS = 50;
+    private static final Pattern HEADER_NAME = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}");
+    /** Headers managed by the HTTP client or this application. */
+    private static final Set<String> RESERVED_HEADERS = Set.of("host", "content-length", "transfer-encoding", "connection",
+        "keep-alive", "upgrade", "te", "trailer", "expect", "proxy-connection");
 
     static final int DEFAULT_INTERVAL = 900;
     record Feed(String url, String name, int intervalSeconds, boolean enabled)
@@ -56,7 +104,7 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, List<Template> templa
         }
     }
 
-    /** {@code template} names a body template, or is null for the default JSON payload. */
+    /** {@code template} names a payload template, or is null for the default JSON payload. */
     record Webhook(String url, boolean enabled, List<String> feedUrls, String template)
     {
         Webhook
@@ -104,7 +152,7 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, List<Template> templa
         return new AppConfig(feeds, webhooks, templates, url);
     }
 
-    /** The webhook's body template, or null when it uses the default JSON payload. */
+    /** The webhook's payload template, or null when it uses the default JSON payload. */
     Template templateFor(Webhook webhook)
     {
         if (webhook.template() == null)
@@ -147,9 +195,9 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, List<Template> templa
         {
             for (JsonNode template : array(root, "templates"))
             {
-                Template parsed = template(template);
+                Template parsed = parseTemplate(template);
                 if (!templateNames.add(parsed.name()))
-                    throw new IllegalArgumentException("Duplicate body template name: " + parsed.name());
+                    throw new IllegalArgumentException("Duplicate payload template name: " + parsed.name());
                 templates.add(parsed);
             }
         }
@@ -167,7 +215,7 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, List<Template> templa
                 throw new IllegalArgumentException("Webhook template must be a string");
             String templateName = template == null || template.isNull() ? null : template.textValue().trim();
             if (templateName != null && !templateNames.contains(templateName))
-                throw new IllegalArgumentException("Unknown body template for webhook " + url + ": " + templateName);
+                throw new IllegalArgumentException("Unknown payload template for webhook " + url + ": " + templateName);
             webhooks.add(new Webhook(url, enabled(webhook), selectedFeeds(webhook, feedUrls), templateName));
         }
         JsonNode publicUrl = root.get("publicUrl");
@@ -176,34 +224,87 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, List<Template> templa
         return new AppConfig(feeds, webhooks, templates, publicUrl == null ? "" : validatePublicUrl(publicUrl.textValue()));
     }
 
-    private static Template template(JsonNode node)
+    static Template parseTemplate(JsonNode node)
     {
-        requireObject(node, "Body template");
-        rejectUnknown(node, Set.of("name", "format", "body"));
+        requireObject(node, "Payload template");
+        rejectUnknown(node, Set.of("name", "format", "body", "headers", "username", "password"));
         JsonNode name = node.get("name");
         if (name == null || !name.isTextual() || name.textValue().isBlank())
-            throw new IllegalArgumentException("Every body template needs a name");
+            throw new IllegalArgumentException("Every payload template needs a name");
         String trimmed = name.textValue().trim();
         if (trimmed.length() > MAX_TEMPLATE_NAME)
-            throw new IllegalArgumentException("Body template names are limited to " + MAX_TEMPLATE_NAME + " characters");
+            throw new IllegalArgumentException("Payload template names are limited to " + MAX_TEMPLATE_NAME + " characters");
+        String prefix = "Payload template \"" + trimmed + "\": ";
         JsonNode format = node.get("format");
         if (format == null || !format.isTextual())
-            throw new IllegalArgumentException("Body template \"" + trimmed + "\" needs a format of \"json\" or \"xml\"");
+            throw new IllegalArgumentException(prefix + "needs a format of \"json\" or \"xml\"");
         JsonNode body = node.get("body");
         if (body == null || !body.isTextual())
-            throw new IllegalArgumentException("Body template \"" + trimmed + "\" body must be a string");
+            throw new IllegalArgumentException(prefix + "body must be a string");
         if (body.textValue().length() > MAX_TEMPLATE_BODY)
-            throw new IllegalArgumentException("Body template \"" + trimmed + "\" exceeds " + MAX_TEMPLATE_BODY + " characters");
-        Template template = new Template(trimmed, Format.parse(format.textValue()), body.textValue());
+            throw new IllegalArgumentException(prefix + "body exceeds " + MAX_TEMPLATE_BODY + " characters");
         try
         {
-            BodyTemplates.validate(template);
+            String username = credential(node, "username");
+            String password = credential(node, "password");
+            if (username.contains(":"))
+                throw new IllegalArgumentException("basic auth usernames cannot contain \":\"");
+            List<Header> headers = headers(node.get("headers"), !username.isEmpty() || !password.isEmpty());
+            Template template = new Template(trimmed, Format.parse(format.textValue()), body.textValue(), headers, username, password);
+            PayloadTemplates.validate(template);
+            return template;
         }
         catch (IllegalArgumentException e)
         {
-            throw new IllegalArgumentException("Body template \"" + trimmed + "\": " + e.getMessage(), e);
+            throw new IllegalArgumentException(prefix + e.getMessage(), e);
         }
-        return template;
+    }
+
+    private static List<Header> headers(JsonNode node, boolean basicAuth)
+    {
+        if (node == null)
+            return List.of();
+        if (!node.isArray())
+            throw new IllegalArgumentException("headers must be an array");
+        if (node.size() > MAX_TEMPLATE_HEADERS)
+            throw new IllegalArgumentException("headers are limited to " + MAX_TEMPLATE_HEADERS);
+        List<Header> headers = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (JsonNode header : node)
+        {
+            requireObject(header, "Header");
+            rejectUnknown(header, Set.of("name", "value"));
+            if (!header.path("name").isTextual() || !header.path("value").isTextual())
+                throw new IllegalArgumentException("each header needs a name and value string");
+            String name = header.get("name").textValue().trim();
+            String value = header.get("value").textValue().trim();
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (!HEADER_NAME.matcher(name).matches())
+                throw new IllegalArgumentException("invalid header name \"" + name + "\"");
+            if (RESERVED_HEADERS.contains(lower) || lower.startsWith("x-rss-"))
+                throw new IllegalArgumentException("the " + name + " header is set automatically");
+            if (basicAuth && lower.equals("authorization"))
+                throw new IllegalArgumentException("use either basic auth or an Authorization header, not both");
+            if (!names.add(lower))
+                throw new IllegalArgumentException("duplicate header " + name);
+            if (value.isEmpty() || value.length() > 4096 || value.chars().anyMatch(c -> (c < 0x20 && c != '\t') || c == 0x7f))
+                throw new IllegalArgumentException("the " + name + " header needs a single-line value of at most 4096 characters");
+            headers.add(new Header(name, value));
+        }
+        return headers;
+    }
+
+    private static String credential(JsonNode node, String field)
+    {
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull())
+            return "";
+        if (!value.isTextual())
+            throw new IllegalArgumentException(field + " must be a string");
+        String text = value.textValue();
+        if (text.length() > 1024 || text.chars().anyMatch(c -> c < 0x20 || c == 0x7f))
+            throw new IllegalArgumentException("basic auth " + field + " must be a single line of at most 1024 characters");
+        return text;
     }
 
     /** Validates a public mount URL and normalizes it to end with "/"; blank clears it. */
@@ -241,7 +342,19 @@ record AppConfig(List<Feed> feeds, List<Webhook> webhooks, List<Template> templa
         }
         ArrayNode templateNodes = root.putArray("templates");
         for (Template template : templates)
-            templateNodes.addObject().put("name", template.name()).put("format", template.format().id()).put("body", template.body());
+        {
+            ObjectNode node = templateNodes.addObject().put("name", template.name()).put("format", template.format().id())
+                .put("body", template.body());
+            if (!template.headers().isEmpty())
+            {
+                ArrayNode headers = node.putArray("headers");
+                template.headers().forEach(header -> headers.addObject().put("name", header.name()).put("value", header.value()));
+            }
+            if (!template.username().isEmpty())
+                node.put("username", template.username());
+            if (!template.password().isEmpty())
+                node.put("password", template.password());
+        }
         return root;
     }
 

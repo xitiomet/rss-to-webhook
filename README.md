@@ -30,7 +30,7 @@ current page address. When set, webhook payloads include an `iconUrl` for the
 feed's cached icon, and cached icons under `res/` can be fetched without signing in
 so webhook receivers can display them. Edits remain in place when switching
 tabs; **Save configuration** (at the bottom of the form or beside **Settings** at the
-top of every tab) saves feeds, endpoints, and body templates. The **Delivery status** tab shows
+top of every tab) saves feeds, endpoints, and payload templates. The **Delivery status** tab shows
 fetch errors, known entry counts, and pending delivery failures.
 The **Imported entries** tab lists saved entries (including the initial baseline)
 newest first by publication date (or updated date, or import time for undated
@@ -129,7 +129,10 @@ saved atomically by the web interface:
     {
       "name": "Chat message",
       "format": "json",
-      "body": "{\"text\": \"{{feedTitle}}: {{title}} {{link}}\"}"
+      "body": "{\"text\": \"{{feedTitle}}: {{title}} {{link}}\"}",
+      "headers": [{"name": "X-Api-Key", "value": "example-key"}],
+      "username": "rss-bot",
+      "password": "example-password"
     }
   ],
   "publicUrl": "https://openstatic.org/rsstowebhook/"
@@ -154,7 +157,7 @@ a new one.
 
 `templates` and each webhook's `template` are optional. A webhook without a
 `template` sends the default JSON payload; otherwise `template` must name a
-configured body template (see [Body templates](#body-templates)).
+configured payload template (see [Payload templates](#payload-templates)).
 
 * The **first successful scan** of a feed records its current entries without
   sending them. Later unseen entries are sent; adding a webhook does not backfill.
@@ -232,12 +235,12 @@ removed. The webhook log, previously `rss-to-webhook.json.log.json`, is renamed 
 `log.json`.
 The webhook log is kept separately in **`log.json`** (the
 most recent 500 calls); an unreadable log is ignored at startup rather than blocking it.
-Passwords are never written to either file.
+Passwords and template headers are never written to either file.
 
 ### Webhook payload
 
 Each POST has `Content-Type: application/json` and represents one normalized entry,
-unless the endpoint uses a [body template](#body-templates):
+unless the endpoint uses a [payload template](#payload-templates):
 
 ```json
 {
@@ -262,11 +265,12 @@ setting. Missing scalar fields are `null`; content/categories are arrays. Dates 
 ISO-8601 strings. This is an entry-oriented RSS/Atom normalization, not a
 lossless conversion of every vendor-specific XML extension.
 
-### Body templates
+### Payload templates
 
-The **Body templates** tab defines named JSON or XML request bodies; each webhook
-endpoint's **Request body** selector chooses the default JSON payload or one of the
-templates. Templates use the payload's field names as variables, for example:
+The **Payload templates** tab defines named JSON or XML request bodies, with optional
+HTTP headers and basic authentication; each webhook endpoint's **Payload template**
+selector chooses the default JSON payload or one of the templates. Templates use the
+payload's field names as variables, for example:
 
 ```json
 {
@@ -296,10 +300,22 @@ templates. Templates use the payload's field names as variables, for example:
   where they are inserted as-is (with any `]]>` split safely). Characters XML cannot
   represent are dropped.
 * JSON templates are sent as `application/json` and XML as `application/xml`, encoded
-  as UTF-8.
+  as UTF-8. A `Content-Type` header in the template replaces that type.
+* **HTTP headers** are sent unchanged (variables are not expanded in headers). Names
+  must be valid header tokens, unique ignoring case, with single-line, non-empty
+  values. Headers managed by the client or this application (`Host`,
+  `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade`,
+  `TE`, `Trailer`, `Expect`, `Proxy-Connection`, and `X-RSS-*`) are rejected.
+* **Basic authentication** sends `Authorization: Basic` with the UTF-8 encoded
+  `username:password`; leave both empty to disable it. Usernames cannot contain `:`,
+  and a template cannot combine basic auth with its own `Authorization` header.
+  Credentials and header values are stored in plain text in `rss-to-webhook.json`
+  and returned by `GET /api/config`, so protect the configuration directory and the
+  admin interface accordingly.
 * Saving rejects unknown variables and templates that would not produce valid JSON
-  or well-formed XML. **Preview** renders a template with the newest imported entry
-  (or sample values before any entry is imported) without saving it.
+  or well-formed XML. **Preview** renders a template's headers and body with the newest
+  imported entry (or sample values before any entry is imported) without saving it;
+  basic auth credentials are not shown.
 * Templates are applied when each request is sent, so edits also affect queued
   retries. Template names must be unique; renaming one in the interface keeps its
   endpoints selected, and removing it switches them to the default payload.
@@ -310,10 +326,12 @@ API supports:
 
 * `GET /api/config` and `PUT /api/config` to read/save configuration. A saved
   configuration without `publicUrl` keeps the current public URL, and one without
-  `templates` keeps the current body templates.
-* `POST /api/template-preview` with `{"format":"json","body":"..."}` to render an
-  unsaved body template. It returns `body`, `contentType`, `sample` (true when sample
-  values were used), and otherwise the `entryTitle` used; invalid templates return HTTP 400.
+  `templates` keeps the current payload templates.
+* `POST /api/template-preview` with a template object (`format`, `body`, and optional
+  `name`, `headers`, `username`, `password`) to render an unsaved payload template. It
+  returns `body`, `contentType`, the effective `headers` (with credentials redacted),
+  `sample` (true when sample values were used), and otherwise the `entryTitle` used;
+  invalid templates return HTTP 400.
 * `GET /api/settings` and `PUT /api/settings` with `{"publicUrl":"https://..."}`
   to read/save global settings; an empty string clears the public URL.
 * `POST /api/feed-title` with `{"url":"<feed URL>"}` to look up a feed's title

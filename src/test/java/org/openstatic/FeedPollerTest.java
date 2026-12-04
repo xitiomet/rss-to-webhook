@@ -61,6 +61,7 @@ class FeedPollerTest
         final List<String> ids = new ArrayList<>();
         final List<String> goodIds = new ArrayList<>();
         final List<String> testFlags = new ArrayList<>();
+        final List<String> goodAuth = new ArrayList<>();
 
         Fixtures() throws IOException
         {
@@ -97,6 +98,7 @@ class FeedPollerTest
                 good.add(JsonFiles.JSON.readTree(exchange.getRequestBody()));
                 goodIds.add(exchange.getRequestHeaders().getFirst("X-RSS-Delivery-ID"));
                 testFlags.add(exchange.getRequestHeaders().getFirst("X-RSS-Test"));
+                goodAuth.add(exchange.getRequestHeaders().getFirst("Authorization"));
                 respond(exchange, 204, "");
             });
             server.createContext("/flaky", exchange -> {
@@ -214,8 +216,12 @@ class FeedPollerTest
         {
             List<String> xmlBodies = new CopyOnWriteArrayList<>();
             List<String> xmlTypes = new CopyOnWriteArrayList<>();
+            List<String> xmlAuth = new CopyOnWriteArrayList<>();
+            List<String> xmlKeys = new CopyOnWriteArrayList<>();
             fixtures.server.createContext("/xml", exchange -> {
                 xmlTypes.add(exchange.getRequestHeaders().getFirst("Content-Type"));
+                xmlAuth.add(exchange.getRequestHeaders().getFirst("Authorization"));
+                xmlKeys.add(exchange.getRequestHeaders().getFirst("X-Api-Key"));
                 xmlBodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                 Fixtures.respond(exchange, 204, "");
             });
@@ -223,7 +229,9 @@ class FeedPollerTest
             AppConfig.Template chat = new AppConfig.Template("Chat", AppConfig.Format.JSON,
                 "{\"text\": \"caf\u00e9 {{title}}: {{summary}}\", \"missing\": \"{{content.0.value}}\"}");
             AppConfig.Template atom = new AppConfig.Template("Atom", AppConfig.Format.XML,
-                "<entry title=\"{{title}}\"><summary>{{summary}}</summary><raw><![CDATA[{{summary}}]]></raw></entry>");
+                "<entry title=\"{{title}}\"><summary>{{summary}}</summary><raw><![CDATA[{{summary}}]]></raw></entry>",
+                List.of(new AppConfig.Header("X-Api-Key", "secret-key"), new AppConfig.Header("Content-Type", "text/xml")),
+                "user", "p\u00e4ss:word");
             ConfigStore config = new ConfigStore(directory.resolve("templates.json"));
             config.save(new AppConfig(List.of(new AppConfig.Feed(feed, 60, true)),
                 List.of(new AppConfig.Webhook(fixtures.url("/good"), true, null, "Chat"),
@@ -242,12 +250,17 @@ class FeedPollerTest
                 assertEquals("caf\u00e9 Story 2: " + summary, body.get("text").asText());
                 assertEquals("", body.get("missing").asText(), "Missing values render as empty strings");
                 assertEquals(2, body.size(), "Only the template's fields are sent");
-                assertTrue(xmlTypes.getFirst().startsWith("application/xml"), xmlTypes.getFirst());
+                assertTrue(xmlTypes.getFirst().startsWith("text/xml"), "A Content-Type header overrides the format: " + xmlTypes.getFirst());
+                assertEquals("secret-key", xmlKeys.getFirst());
+                assertEquals("Basic " + java.util.Base64.getEncoder().encodeToString("user:p\u00e4ss:word".getBytes(StandardCharsets.UTF_8)),
+                    xmlAuth.getFirst());
+                assertNull(fixtures.goodAuth.getFirst(), "Templates without credentials send no Authorization header");
                 assertEquals("<entry title=\"Story 2\"><summary>&lt;p&gt;News &amp;amp; updates&lt;/p&gt;</summary>"
                     + "<raw><![CDATA[" + summary + "]]></raw></entry>", xmlBodies.getFirst());
                 String entryId = poller.entries(0, 1, feed).get("entries").get(0).get("id").asText();
                 poller.testSend(entryId, fixtures.url("/xml"));
                 assertEquals(xmlBodies.getFirst(), xmlBodies.getLast(), "Test sends use the endpoint's template");
+                assertEquals(xmlAuth.getFirst(), xmlAuth.getLast(), "Test sends use the template's credentials");
                 assertEquals("Story 2", poller.deliveries(0, 1, fixtures.url("/xml"), false)
                     .get("deliveries").get(0).get("title").asText(), "The log still shows the entry title");
             }

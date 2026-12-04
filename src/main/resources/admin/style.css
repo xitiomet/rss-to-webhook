@@ -3,10 +3,12 @@
 body { margin: 0; }
 main { max-width: 1080px; margin: 48px auto; padding: 0 24px; }
 header, .section-heading, .actions { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-h1 { font-size: 2.2rem; margin: 0; letter-spacing: -1px; }
+h1 { font-size: 2.2rem; margin: 0; letter-spacing: -1px; line-height: 1.15; }
+.brand { display: flex; align-items: flex-start; gap: 14px; }
+.brand-icon { flex: 0 0 auto; width: 2.53rem; height: 2.53rem; border-radius: 8px; }
 h2 { font-size: 1.2rem; margin: 0 0 8px; }
 p { line-height: 1.5; }
-.eyebrow { font-size: .75rem; font-weight: 750; color: #267562; letter-spacing: 2px; margin: 0 0 8px; }
+.eyebrow { font-size: .75rem; font-weight: 750; color: #267562; letter-spacing: 2px; margin: 6px 0 0; }
 .badge { background: #e0eee8; color: #246650; border-radius: 20px; padding: 8px 14px; font-size: .8rem; white-space: nowrap; }
 .intro { color: #667085; margin: 16px 0 32px; }
 .tabs { display: flex; gap: 4px; padding: 5px; overflow-x: auto; background: #e9eef4; border: 1px solid #dce3eb; border-radius: 12px; }
@@ -50,6 +52,15 @@ input, select, textarea { font: inherit; font-weight: 400; font-size: .95rem; bo
 .template-preview-status { flex-basis: 100%; margin: 0; color: #667085; font-size: .8rem; }
 .template-preview-status.error { color: #a12a2a; }
 .template-preview { flex-basis: 100%; max-height: 320px; overflow: auto; margin: 0; padding: 14px; background: #f8fafc; border-radius: 8px; font-size: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.template-section { flex: 1 0 100%; min-width: 0; margin: 4px 0 0; padding: 12px 0 0; border: 0; border-top: 1px solid #eaecf0; }
+.template-section legend { padding: 0 8px 0 0; color: #475467; font-size: .8rem; font-weight: 650; }
+.header-list { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; }
+.header-list:empty { padding: 6px 0 0; }
+.header-line { display: flex; gap: 10px; }
+.header-name { flex: 0 1 280px; }
+.header-value { flex: 1; min-width: 0; }
+.auth-fields { display: flex; gap: 14px; padding-top: 12px; }
+.auth-fields label { flex: 1; min-width: 0; }
 .template-help { margin-bottom: 6px; }
 .template-help > p { margin: 0 0 10px; color: #475467; font-size: .85rem; }
 .variables { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
@@ -121,5 +132,9 @@ table.log { width: 100%; border-collapse: collapse; font-size: .85rem; }
     header { align-items: flex-start; }
     .header-actions { flex-direction: column; align-items: flex-end; }
     .settings-url { flex-direction: column; }
+    .header-line, .auth-fields { flex-wrap: wrap; }
+    .header-name, .header-value, .auth-fields label { flex-basis: 100%; }
     h1 { font-size: 1.7rem; }
+    .brand { gap: 10px; }
+    .brand-icon { width: 1.96rem; height: 1.96rem; border-radius: 6px; }
 }

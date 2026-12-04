@@ -11,7 +11,7 @@
 <body>
 <main>
     <header>
-        <div><p class="eyebrow">FEED AUTOMATION</p><h1>RSS to Webhook</h1></div>
+        <div class="brand"><img class="brand-icon" src="icon.png" alt="" width="128" height="128"><div><h1>RSS to Webhook</h1><p class="eyebrow">FEED AUTOMATION</p></div></div>
         <div class="header-actions"><button id="open-settings" class="settings-button" type="button" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.7 7.7 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.7 7.7 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.7 7.7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.7 7.7 0 0 0 1.7-1l2.5 1 2-3.5L19.4 13ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/></svg>Settings</button><button id="save-top" class="primary" type="submit" form="configuration" disabled>Save configuration</button><button id="logout" type="button" hidden>Sign out</button></div>
     </header>
     <p class="intro">Follow your feeds. Send new stories straight to your webhooks.</p>
@@ -19,7 +19,7 @@
     <div class="tabs" role="tablist" aria-label="Admin sections">
         <button id="tab-feeds" type="button" role="tab" aria-controls="panel-feeds" aria-selected="true" tabindex="0">RSS &amp; Atom feeds</button>
         <button id="tab-webhooks" type="button" role="tab" aria-controls="panel-webhooks" aria-selected="false" tabindex="-1">Webhook endpoints</button>
-        <button id="tab-templates" type="button" role="tab" aria-controls="panel-templates" aria-selected="false" tabindex="-1">Body templates</button>
+        <button id="tab-templates" type="button" role="tab" aria-controls="panel-templates" aria-selected="false" tabindex="-1">Payload templates</button>
         <button id="tab-entries" type="button" role="tab" aria-controls="panel-entries" aria-selected="false" tabindex="-1">Imported entries</button>
         <button id="tab-log" type="button" role="tab" aria-controls="panel-log" aria-selected="false" tabindex="-1">Webhook logs</button>
         <button id="tab-status" type="button" role="tab" aria-controls="panel-status" aria-selected="false" tabindex="-1">Delivery status</button>
@@ -34,7 +34,7 @@
             <div id="webhooks" class="rows"></div>
         </section>
         <section id="panel-templates" role="tabpanel" aria-labelledby="tab-templates" tabindex="0" hidden>
-            <div class="section-heading"><div><h2>Body templates</h2><p>Write custom JSON or XML request bodies, then choose a template for each endpoint on the Webhook endpoints tab.</p></div><button id="add-template" type="button">+ Add template</button></div>
+            <div class="section-heading"><div><h2>Payload templates</h2><p>Write custom JSON or XML request bodies with optional headers and basic authentication, then choose a template for each endpoint on the Webhook endpoints tab.</p></div><button id="add-template" type="button">+ Add template</button></div>
             <div class="template-help">
                 <p>Variables use the default payload's field names. Click one to insert it into the template you are editing:</p>
                 <div id="template-variables" class="variables"></div>

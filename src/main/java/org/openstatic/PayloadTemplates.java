@@ -10,11 +10,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /**
- * Renders webhook body templates. {@code {{field}}} is replaced with the entry payload's field, escaped for the
+ * Renders webhook payload templates. {@code {{field}}} is replaced with the entry payload's field, escaped for the
  * template format: JSON string content, XML text/attribute content, or split CDATA inside an XML CDATA section.
  * Dotted paths reach nested values ({@code {{content.0.value}}}); missing or null values render as "".
  */
-final class BodyTemplates
+final class PayloadTemplates
 {
     /** Top-level payload fields, in payload order; iconUrl is added at send time. */
     static final List<String> VARIABLES = List.of("feedUrl", "feedTitle", "id", "title", "link", "author",
@@ -23,7 +23,7 @@ final class BodyTemplates
     private static final Pattern PATH = Pattern.compile("[A-Za-z][A-Za-z0-9]*(\\.([A-Za-z][A-Za-z0-9]*|\\d+))*");
     private static final String SAMPLE = "Sample \"quoted\" <b>text</b> & 'more' \\ ]]> \u00e9\n\ttab";
 
-    private BodyTemplates()
+    private PayloadTemplates()
     {
     }
 

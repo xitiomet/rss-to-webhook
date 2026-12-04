@@ -291,10 +291,10 @@ final class FeedPoller implements AutoCloseable
             JsonNode body = outgoing(delivery.get("payload"), config, feedUrl);
             try
             {
-                Request request = client.newRequest(delivery.get("webhookUrl").asText())
+                Request request = withPayload(client.newRequest(delivery.get("webhookUrl").asText())
                     .method("POST").followRedirects(false).timeout(30, TimeUnit.SECONDS)
-                    .headers(headers -> headers.put("X-RSS-Delivery-ID", delivery.get("deliveryId").asText()))
-                    .body(requestBody(body, config.templateFor(webhook)));
+                    .headers(headers -> headers.put("X-RSS-Delivery-ID", delivery.get("deliveryId").asText())),
+                    body, config.templateFor(webhook));
                 ContentResponse response = send(request, 64 * 1024);
                 statusCode = response.getStatus();
                 if (response.getStatus() < 200 || response.getStatus() >= 300)
@@ -417,24 +417,30 @@ final class FeedPoller implements AutoCloseable
         return body;
     }
 
-    /** The webhook's body template rendered from the payload, or the payload itself as JSON. */
-    private static StringRequestContent requestBody(JsonNode payload, AppConfig.Template template) throws IOException
+    /** Adds the webhook's template headers and rendered body to a request, or the payload itself as JSON. */
+    private static Request withPayload(Request request, JsonNode payload, AppConfig.Template template) throws IOException
     {
         if (template == null)
-            return new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(payload));
-        return new StringRequestContent(template.format().contentType, BodyTemplates.render(template, payload));
+            return request.body(new StringRequestContent("application/json", JsonFiles.JSON.writeValueAsString(payload)));
+        request.headers(headers -> {
+            for (AppConfig.Header header : template.headers())
+                if (!header.name().equalsIgnoreCase("Content-Type"))
+                    headers.put(header.name(), header.value());
+            if (template.basicAuth())
+                headers.put(HttpHeader.AUTHORIZATION, template.authorization());
+        });
+        return request.body(new StringRequestContent(template.contentType(), PayloadTemplates.render(template, payload)));
     }
 
     /** Renders an unsaved template with the newest imported entry, or sample values when none exist. */
     ObjectNode previewTemplate(AppConfig.Template template)
     {
-        BodyTemplates.validate(template);
         List<ObjectNode> entries = history;
         ObjectNode result = JsonFiles.JSON.createObjectNode();
         JsonNode payload;
         if (entries.isEmpty())
         {
-            payload = BodyTemplates.sample();
+            payload = PayloadTemplates.sample();
             result.put("sample", true);
         }
         else
@@ -443,7 +449,16 @@ final class FeedPoller implements AutoCloseable
             payload = outgoing(entry.get("payload"), configs.get(), entry.get("feedUrl").asText());
             result.put("sample", false).put("entryTitle", entry.get("payload").path("title").asText("(Untitled entry)"));
         }
-        return result.put("contentType", template.format().contentType).put("body", BodyTemplates.render(template, payload));
+        result.put("contentType", template.contentType());
+        ArrayNode headers = result.putArray("headers");
+        headers.addObject().put("name", "Content-Type").put("value", template.contentType());
+        for (AppConfig.Header header : template.headers())
+            if (!header.name().equalsIgnoreCase("Content-Type"))
+                headers.addObject().put("name", header.name()).put("value", header.value());
+        // The credentials are already in the admin form; keep them off the screen in previews.
+        if (template.basicAuth())
+            headers.addObject().put("name", "Authorization").put("value", "Basic (credentials for \"" + template.username() + "\")");
+        return result.put("body", PayloadTemplates.render(template, payload));
     }
 
     ObjectNode testSend(String entryId, String webhookUrl) throws Exception
@@ -460,10 +475,10 @@ final class FeedPoller implements AutoCloseable
         Integer statusCode = null;
         try
         {
-            Request request = client.newRequest(webhookUrl).method("POST").followRedirects(false)
+            Request request = withPayload(client.newRequest(webhookUrl).method("POST").followRedirects(false)
                 .timeout(30, TimeUnit.SECONDS)
-                .headers(headers -> headers.put("X-RSS-Delivery-ID", deliveryId).put("X-RSS-Test", "true"))
-                .body(requestBody(body, config.templateFor(webhook)));
+                .headers(headers -> headers.put("X-RSS-Delivery-ID", deliveryId).put("X-RSS-Test", "true")),
+                body, config.templateFor(webhook));
             ContentResponse response = send(request, 64 * 1024);
             statusCode = response.getStatus();
             if (response.getStatus() < 200 || response.getStatus() >= 300)

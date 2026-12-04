@@ -64,6 +64,11 @@ final class AdminServlet extends HttpServlet
             resource(response, "/rss-to-webhook.ico", "image/x-icon");
             return;
         }
+        if ("GET".equals(method) && "/icon.png".equals(path))
+        {
+            resource(response, "/icon-128.png", "image/png");
+            return;
+        }
         if ("GET".equals(method) && "/style.css".equals(path))
         {
             resource(response, "/admin/style.css", "text/css");
@@ -159,18 +164,17 @@ final class AdminServlet extends HttpServlet
         JsonNode body = readBody(request, response);
         if (body == null)
             return;
-        if (!body.isObject() || !body.path("format").isTextual() || !body.path("body").isTextual() || body.size() != 2)
+        if (!body.isObject() || !body.path("format").isTextual() || !body.path("body").isTextual())
         {
-            error(response, 400, "Provide format and body strings");
+            error(response, 400, "Provide a template object with format and body strings");
             return;
         }
         try
         {
-            if (body.get("body").textValue().length() > AppConfig.MAX_TEMPLATE_BODY)
-                throw new IllegalArgumentException("Body templates are limited to " + AppConfig.MAX_TEMPLATE_BODY + " characters");
-            AppConfig.Template template = new AppConfig.Template("preview",
-                AppConfig.Format.parse(body.get("format").textValue()), body.get("body").textValue());
-            json(response, 200, poller.previewTemplate(template));
+            ObjectNode candidate = ((ObjectNode) body).deepCopy();
+            if (!candidate.path("name").isTextual() || candidate.get("name").textValue().isBlank())
+                candidate.put("name", "Preview");
+            json(response, 200, poller.previewTemplate(AppConfig.parseTemplate(candidate)));
         }
         catch (IllegalArgumentException e)
         {
